@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
-# local — run the laptop-local LLM. Two commands: on, off.
+# local — run the laptop-local LLM. Three commands: on, image, off.
 set -uo pipefail
 
 # The fallback brain for when the P620 (:8000) is unreachable. Different port on
 # purpose: 8000 and 11434 are the ssh tunnel to the P620, 8777 is jarvismon-web.
-PORT="${LOCAL_PORT:-8080}"
-GGUF="${LOCAL_GGUF:-$HOME/models/lfm2/LFM2.5-8B-A1B-Q4_0.gguf}"
+PORT="${LOCAL_PORT:-8081}"
+GGUF="${LOCAL_GGUF:-$HOME/models/granite/granite-4.0-h-tiny-Q4_0.gguf}"
 CTX="${LOCAL_CTX:-16384}"
-ALIAS="${LOCAL_ALIAS:-lfm2}"
+ALIAS="${LOCAL_ALIAS:-granite}"
+MMPROJ=""
+LABEL="granite-4.0-h-tiny Q4_0 (cachyT15, ~13 tok/s)"
 LOG="$HOME/logs/local-llm.log"
+BIN="llama-server"
 OC_DIR="${OC_DIR:-$HOME/.config/opencode}"
 PI_DIR="${PI_DIR:-$HOME/.pi/agent}"
 
 # -t 4, not 8. Measured on cachyT15 2026-09-20: 4 threads 18.4 tok/s, 8 threads
 # 13.3. The hyperthreads lose 28% even though a raw bandwidth benchmark prefers
-# them — decode here is compute-bound, not bandwidth-bound. Same reason the
-# DSpark drafter is not wired in: speculation made it monotonically worse
-# (13.2 / 10.9 / 7.1 tok/s at n-max 3 / 2 / 6).
+# them — decode here is compute-bound, not bandwidth-bound. Speculative decoding
+# made it monotonically worse too, so no drafter is wired in.
+# Models re-benched 2026-10-28: granite 10/11 text tests, gemma-4-E2B reads images.
 THREADS="${LOCAL_THREADS:-4}"
 
 C_OFF=$'\e[0m'; C_DIM=$'\e[2m'; C_B=$'\e[1m'; C_G=$'\e[32m'; C_Y=$'\e[33m'; C_R=$'\e[31m'
@@ -37,13 +40,17 @@ register_opencode() {
   local f="$OC_DIR/opencode.json" tmp
   [[ -f "$f" ]] || echo '{"$schema":"https://opencode.ai/config.json"}' >"$f"
   tmp=$(mktemp)
-  jq --arg url "http://127.0.0.1:$PORT/v1" --arg id "$ALIAS" \
+  jq --arg url "http://127.0.0.1:$PORT/v1" --arg id "$ALIAS" --arg label "$LABEL" --arg home "$HOME" \
      --arg pname "laptop-local (llama.cpp :$PORT)" '
       .["$schema"] //= "https://opencode.ai/config.json"
     | .provider.local.npm = "@ai-sdk/openai-compatible"
     | .provider.local.name = $pname
     | .provider.local.options = { baseURL: $url, apiKey: "local" }
-    | .provider.local.models[$id] = { name: "LFM2.5-8B-A1B Q4_0 (cachyT15, ~18 tok/s)" }
+    | del(.provider.local.models.lfm2)
+    | .mcp["obsidian-kb"] //= { type: "local", enabled: true,
+        command: ["uv", "--directory", ($home + "/kb-mcp"), "run", "kb-mcp"],
+        environment: { VAULT_PATH: ($home + "/ObsidianVault") } }
+    | .provider.local.models[$id] = { name: $label }
   ' "$f" >"$tmp" && cat "$tmp" >"$f" \
     || printf '  %sopencode    registration failed%s\n' "$C_Y" "$C_OFF"
   rm -f "$tmp"
@@ -58,36 +65,81 @@ register_pi() {
   local f="$PI_DIR/models.json" tmp
   [[ -f "$f" ]] || echo '{"providers":{}}' >"$f"
   tmp=$(mktemp)
-  jq --arg url "http://127.0.0.1:$PORT/v1" --arg id "$ALIAS" '
+  jq --arg url "http://127.0.0.1:$PORT/v1" --arg id "$ALIAS" --arg label "$LABEL" '
     .providers.local = {
       baseUrl: $url, api: "openai-completions", apiKey: "local",
-      models: [ { id: $id, name: "LFM2.5-8B-A1B Q4_0 (laptop)" } ]
+      models: [ { id: $id, name: $label } ]
     }
   ' "$f" >"$tmp" && cat "$tmp" >"$f" \
     || printf '  %spi          registration failed%s\n' "$C_Y" "$C_OFF"
   rm -f "$tmp"
 }
 
+running_alias() { curl -sf -m 2 "http://127.0.0.1:$PORT/v1/models" | jq -r '.data[0].id' 2>/dev/null; }
+
+register_omp() {
+  # omp (oh-my-pi) reads providers from models.yml and MCP servers from mcp.json.
+  # granite and gemma live under provider local, lfm3 under provider laptop (omp ignores a third entry in local) so `omp --model local/gemma` resolves; yq keeps
+  # any hand-written comments/providers in models.yml.
+  local d="${OMP_DIR:-$HOME/.omp/agent}"
+  [[ -d "$d" ]] || return 0
+  command -v yq >/dev/null && command -v jq >/dev/null \
+    || { printf '  %somp          yq/jq missing, skipped%s\n' "$C_Y" "$C_OFF"; return 0; }
+  local f="$d/models.yml"; [[ -f "$f" ]] || : >"$f"
+  URL="http://127.0.0.1:$PORT/v1" CTX="$CTX" yq -i '
+    .providers.local.baseUrl = strenv(URL)
+    | .providers.local.apiKey = "local"
+    | .providers.local.api = "openai-completions"
+    | .providers.local.models = [
+        {"id": "granite", "name": "granite-4.0-h-tiny Q4_0 (laptop)", "input": ["text"], "contextWindow": env(CTX), "maxTokens": 4096},
+        {"id": "gemma", "name": "gemma-4-E2B Q4_0 vision (laptop)", "input": ["text", "image"], "contextWindow": 32768, "maxTokens": 4096}]
+    | .providers.laptop.baseUrl = strenv(URL)
+    | .providers.laptop.apiKey = "local"
+    | .providers.laptop.api = "openai-completions"
+    | .providers.laptop.models = [{"id": "lfm3", "name": "LFM3-1.7B Uncensored Q4_K_M (laptop)", "input": ["text"], "contextWindow": 32768, "maxTokens": 4096}]
+  ' "$f" || printf '  %somp          models.yml update failed%s\n' "$C_Y" "$C_OFF"
+  f="$d/mcp.json"; [[ -f "$f" ]] || echo '{}' >"$f"
+  local tmp; tmp=$(mktemp)
+  jq --arg home "$HOME" '
+    .mcpServers["obsidian-kb"] //= { type: "stdio", command: "uv",
+      args: ["--directory", ($home + "/kb-mcp"), "run", "kb-mcp"],
+      env: { VAULT_PATH: ($home + "/ObsidianVault") } }
+  ' "$f" >"$tmp" && cat "$tmp" >"$f" \
+    || printf '  %somp          mcp.json update failed%s\n' "$C_Y" "$C_OFF"
+  rm -f "$tmp"
+}
+
 cmd_on() {
-  up && { register_opencode; register_pi
-          info "${C_G}Already up${C_OFF} on http://127.0.0.1:$PORT  ${C_DIM}(opencode -m local/$ALIAS)${C_OFF}"
-          return 0; }
-  command -v llama-server >/dev/null || die "llama-server not found (pacman -S llama-cpp)"
+  # One port, one model: switching between "on" and "image" restarts the server.
+  if up; then
+    local cur; cur=$(running_alias)
+    if [[ -n "$cur" && "$cur" != "$ALIAS" ]]; then
+      info "Switching ${cur} -> ${ALIAS}"; cmd_off || return 1
+    else
+      register_opencode; register_pi; register_omp
+      info "${C_G}Already up${C_OFF} on http://127.0.0.1:$PORT  ${C_DIM}(opencode -m local/$ALIAS)${C_OFF}"
+      return 0
+    fi
+  fi
+  command -v "$BIN" >/dev/null || die "llama-server not found (pacman -S llama-cpp)"
   [[ -f "$GGUF" ]] || die "model missing: $GGUF"
+  [[ -z "$MMPROJ" || -f "$MMPROJ" ]] || die "image projector missing: $MMPROJ"
+  local extra=(); [[ -n "$MMPROJ" ]] && extra=(--mmproj "$MMPROJ")
 
   mkdir -p "$(dirname "$LOG")"
   printf '%sStarting%s %s on :%s ' "$C_B" "$C_OFF" "$(basename "$GGUF")" "$PORT"
-  setsid llama-server -m "$GGUF" -t "$THREADS" -c "$CTX" -fa on --jinja \
-    --host 127.0.0.1 --port "$PORT" --alias "$ALIAS" \
+  setsid "$BIN" -m "$GGUF" -t "$THREADS" -c "$CTX" --parallel 1 -fa on --jinja \
+    --host 127.0.0.1 --port "$PORT" --alias "$ALIAS" "${extra[@]}" \
     </dev/null >"$LOG" 2>&1 &
   disown 2>/dev/null
 
-  # 4.5 GiB off a cold page cache is the slow case; warm it is a few seconds.
+  # A few GiB off a cold page cache is the slow case; warm it is a few seconds.
   for _ in $(seq 1 60); do
-    up && { register_opencode; register_pi
-            printf '\n\n%sready%s  http://127.0.0.1:%s   %s(~18 tok/s)%s\n\n' \
-              "$C_G" "$C_OFF" "$PORT" "$C_DIM" "$C_OFF"
+    up && { register_opencode; register_pi; register_omp
+            printf '\n\n%sready%s  http://127.0.0.1:%s   %s(%s)%s\n\n' \
+              "$C_G" "$C_OFF" "$PORT" "$C_DIM" "$LABEL" "$C_OFF"
             printf '  opencode -m local/%s\n' "$ALIAS"
+            printf '  omp --model local/%s --tools read,bash,edit,write,grep,glob   %s(lean: 7.5k prompt tokens vs 16k)%s\n' "$ALIAS" "$C_DIM" "$C_OFF"
             printf '  pi --provider local --model %s --system-prompt "You are a helpful assistant."\n' "$ALIAS"
             printf '  %s(pi without --system-prompt sends ~10.8k tokens = ~6 min of prefill)%s\n\n' "$C_DIM" "$C_OFF"
             return 0; }
@@ -110,10 +162,12 @@ usage() {
   local state
   if up; then state="${C_G}on${C_OFF}  http://127.0.0.1:$PORT"; else state="${C_Y}off${C_OFF}"; fi
   cat <<EOF
-local — the laptop-local LLM (LFM2.5-8B-A1B Q4_0, ~18 tok/s)
+local — the laptop-local LLM
 
-  local on           start it on :$PORT
-  local off          stop it
+  local on           granite-4.0-h-tiny (text, coding, tools, ~13 tok/s) on :$PORT
+  local image        gemma-4-E2B (reads images/screenshots, ~9 tok/s) on :$PORT
+  local lfm          LFM3-1.7B uncensored (small agent model, ~21 tok/s, 1 GB) on :$PORT
+  local off          stop whichever is running
 
   opencode: registered as local/$ALIAS on every "local on"
 
@@ -126,6 +180,16 @@ EOF
 
 case "${1:-}" in
   on)              cmd_on ;;
+  image)           GGUF="${LOCAL_GGUF:-$HOME/models/gemma/gemma-4-E2B-it-Q4_0.gguf}"
+                   MMPROJ="$HOME/models/gemma/mmproj-gemma-4-E2B-it-Q8_0.gguf"
+                   ALIAS="${LOCAL_ALIAS:-gemma}"
+                   LABEL="gemma-4-E2B Q4_0 + vision (cachyT15, ~9 tok/s)"
+                   cmd_on ;;
+  lfm)             BIN="$HOME/llama.cpp-cpu/build/bin/llama-server"
+                   GGUF="${LOCAL_GGUF:-$HOME/models/lfm3/LFM3-1.7B-Uncensored-AD-Q4_K_M.gguf}"
+                   ALIAS="${LOCAL_ALIAS:-lfm3}"; CTX="${LOCAL_CTX:-32768}"
+                   LABEL="LFM3-1.7B Uncensored Q4_K_M (cachyT15, ~21 tok/s)"
+                   cmd_on ;;
   off)             cmd_off ;;
   "" | -h | --help) usage ;;
   *)               printf '%sunknown command: %s%s\n\n' "$C_R" "$1" "$C_OFF"; usage; exit 1 ;;
