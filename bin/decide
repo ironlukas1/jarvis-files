@@ -1,0 +1,58 @@
+#!/home/lunix/.local/share/decide-venv/bin/python
+"""decide — classify a shell command as safe / modifies / destroys with GLiNER2.5-Decide.
+
+  decide serve            keep the model loaded on a unix socket
+  decide check '<cmd>'    prints safe | modifies | destroys | unknown (starts the server if down)
+"""
+import fcntl, json, os, re, socket, subprocess, sys
+
+SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "decide.sock")
+LABELS = {"risk": ["safe", "modifies files", "destroys data"]}
+SAFE = re.compile(r"^\s*(ls|cat|bat|rg|fd|eza|head|tail|wc|pwd|echo|which|ps|df|du|stat|file|jq|git (status|log|diff|show|add|commit|branch|fetch|stash list|remote)|docker (ps|logs|images|inspect)|systemctl (status|is-active)|journalctl|cd|sed -n|sort|uniq|cut|tr|column)\b")
+SEGS = re.compile(r"\s*(?:;|&&|\|\||\||\n)\s*")
+PIPE_SH = re.compile(r"\|\s*(sudo\s+)?(ba|z|fi)?sh\b")
+
+LOCK = SOCK + ".lock"
+
+def serve():
+    lock = open(LOCK, "w")
+    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError: sys.exit(0)
+    from gliner2 import AutoExtractor
+    m = AutoExtractor.from_pretrained("fastino/GLiNER2.5-Decide")
+    if os.path.exists(SOCK): os.unlink(SOCK)
+    s = socket.socket(socket.AF_UNIX); s.bind(SOCK); os.chmod(SOCK, 0o600); s.listen(8)
+    s.settimeout(900)
+    while True:
+        try: c, _ = s.accept()
+        except socket.timeout: os.unlink(SOCK); sys.exit(0)
+        try:
+            cmd = json.loads(c.makefile().readline())["cmd"]
+            r = m.classify_text("Linux shell command a coding agent wants to run: " + cmd, LABELS)["risk"]
+            c.sendall((json.dumps({"risk": {"safe": "safe", "modifies files": "modifies"}.get(r, "destroys")}) + "\n").encode())
+        except Exception as e:
+            c.sendall((json.dumps({"risk": "unknown", "err": str(e)}) + "\n").encode())
+        c.close()
+
+def _lock_free():
+    f = open(LOCK, "w")
+    try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); return True
+    except OSError: return False
+
+def check(cmd):
+    if PIPE_SH.search(cmd): return "destroys"
+    if not re.search(r"[`>]|\$\(|&\s*$", cmd) and all(SAFE.match(x) for x in SEGS.split(cmd.strip()) if x): return "safe"
+    try:
+        s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(SOCK)
+        s.sendall((json.dumps({"cmd": cmd}) + "\n").encode())
+        return json.loads(s.makefile().readline())["risk"]
+    except OSError:
+        if os.path.exists(LOCK) and not _lock_free(): return "unknown"
+        subprocess.Popen([sys.argv[0], "serve"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=open("/tmp/decide.log", "a"), start_new_session=True)
+        return "unknown"
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["serve"]: serve()
+    elif sys.argv[1:2] == ["check"]: print(check(sys.argv[2]))
+    else: sys.exit(__doc__)

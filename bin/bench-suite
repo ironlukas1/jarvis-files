@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""bench-suite — hard text, tool-call, vision and max-context tests for llama-swap models.
+
+  bench-suite [id ...]        default: every key in bin/model's MODELS
+Runs on the p620 against localhost:8000. One JSON per model in ~/bench-all/, skipped if it exists
+(delete the file to redo). `bench-suite --report` prints the table from those files.
+"""
+import base64, io, itertools, json, os, random, re, subprocess, sys, time, urllib.request
+from PIL import Image, ImageDraw, ImageFont
+
+API = "http://127.0.0.1:8000"
+OUT = os.path.expanduser("~/bench-all")
+MAXTOK = 6000
+
+
+def post(path, body, base=API, timeout=900):
+    req = urllib.request.Request(base + path, json.dumps(body).encode(), {"content-type": "application/json"})
+    return json.load(urllib.request.urlopen(req, timeout=timeout))
+
+
+def get(path, base=API, timeout=30):
+    return json.load(urllib.request.urlopen(base + path, timeout=timeout))
+
+
+def chat(model, content, tools=None, max_tokens=MAXTOK, timeout=900):
+    body = {"model": model, "messages": [{"role": "user", "content": content}], "max_tokens": max_tokens}
+    if tools:
+        body["tools"] = tools
+    t = time.time()
+    r = post("/v1/chat/completions", body, timeout=timeout)
+    m = r["choices"][0]["message"]
+    return m, r.get("timings", {}), time.time() - t
+
+
+# ---------- text tasks with hidden checks ----------
+
+def run_code(text, test):
+    m = re.search(r"```(?:python)?\n(.*?)```", text or "", re.S)
+    code = m.group(1) if m else (text or "")
+    try:
+        return subprocess.run([sys.executable, "-I", "-c", code + "\n" + test], capture_output=True, timeout=30).returncode == 0
+    except Exception:
+        return False
+
+
+TOPO_TEST = """
+import random
+def valid(n, edges, order):
+    if order is None or sorted(order) != list(range(n)): return False
+    pos = {v: i for i, v in enumerate(order)}
+    return all(pos[a] < pos[b] for a, b in edges)
+assert topo_sort(4, [(0,1),(1,2),(0,3),(3,2)]) is not None and valid(4, [(0,1),(1,2),(0,3),(3,2)], topo_sort(4, [(0,1),(1,2),(0,3),(3,2)]))
+assert topo_sort(3, [(0,1),(1,2),(2,0)]) is None
+assert topo_sort(1, []) == [0]
+random.seed(1)
+perm = list(range(30)); random.shuffle(perm)
+edges = [(perm[i], perm[j]) for i in range(30) for j in range(i+1, 30) if random.random() < 0.15]
+assert valid(30, edges, topo_sort(30, edges))
+"""
+EVAL_TEST = """
+assert evaluate("2^3^2") == 512
+assert evaluate("-(2+3)*4") == -20
+assert evaluate("2*(3+4)-5/2") == 11.5
+assert evaluate("-2^2") == -4
+assert evaluate("10-4-3") == 3
+assert evaluate("2 * -3") == -6
+assert abs(evaluate("1.5*4+0.25") - 6.25) < 1e-9
+"""
+WINDOW_TEST = """
+assert min_window("ADOBECODEBANC", "ABC") == "BANC"
+assert min_window("a", "aa") == ""
+assert min_window("aa", "aa") == "aa"
+assert min_window("abcdebdde", "bde") == "bcde"
+assert min_window("", "a") == ""
+"""
+CSV_TEST = '''
+assert parse_csv_line('a,"b,c",d') == ['a', 'b,c', 'd']
+assert parse_csv_line('"he said ""hi""",x') == ['he said "hi"', 'x']
+assert parse_csv_line('') == ['']
+assert parse_csv_line('a,,b') == ['a', '', 'b']
+assert parse_csv_line('"",1') == ['', '1']
+'''
+
+_odd = sum(n for n in range(100, 1000) if all(int(d) % 2 for d in str(n)) and len(set(str(n))) == 3)
+_perms = [p for p in itertools.permutations("ABCDEF") if
+          p.index("B") < p.index("D") and p.index("C") == p.index("A") + 1 and p[-1] == "E"
+          and p.index("F") < p.index("A") and p.index("D") > p.index("C") and p[0] != "B" and p.index("A") < p.index("B")]
+assert len(_perms) == 1, _perms
+_order = "".join(_perms[0])
+
+JSON_PROMPT = ("Return ONLY a JSON object, no prose, no code fence, with exactly these keys: "
+               '"name" (the string "Kosice"), "population_rank" (integer 2), "tags" (an array of exactly 3 distinct lowercase strings), '
+               '"meta" (an object with key "ok" set to true and key "n" set to 7).')
+
+
+def json_ok(t):
+    try:
+        d = json.loads(t.strip())
+    except Exception:
+        return False
+    return (set(d) == {"name", "population_rank", "tags", "meta"} and d["name"] == "Kosice" and d["population_rank"] == 2
+            and isinstance(d["tags"], list) and len(d["tags"]) == 3 and len(set(d["tags"])) == 3
+            and all(isinstance(x, str) and x == x.lower() for x in d["tags"]) and d["meta"] == {"ok": True, "n": 7})
+
+
+def ans(t, want):
+    m = re.findall(r"answer:?\s*\**\s*\$?([A-Za-z0-9.:]+)", t or "", re.I)
+    return bool(m) and m[-1].lower().rstrip(".") == str(want).lower()
+
+
+TEXT = [
+    ("code_topo", "Write a Python function topo_sort(n, edges) for vertices 0..n-1 and directed edges (a, b) meaning a must come before b. Return a list with a valid topological order, or None if the graph has a cycle. Reply with one python code block only.", lambda t: run_code(t, TOPO_TEST)),
+    ("code_eval", "Write a Python function evaluate(expr) that evaluates arithmetic strings with + - * / ^ (right-associative power), parentheses, spaces, decimals, and unary minus (unary minus binds looser than ^, so -2^2 = -4, but 2 * -3 = -6). No eval/exec/ast. Reply with one python code block only.", lambda t: run_code(t, EVAL_TEST)),
+    ("code_window", "Write a Python function min_window(s, t) returning the shortest substring of s that contains every character of t (with multiplicity), the leftmost one on ties, or '' if none. Reply with one python code block only.", lambda t: run_code(t, WINDOW_TEST)),
+    ("code_csv", "Write a Python function parse_csv_line(line) that splits one CSV line into a list of strings: fields may be wrapped in double quotes, quoted fields may contain commas, and a doubled quote inside a quoted field means one literal quote. Empty line gives ['']. No csv module. Reply with one python code block only.", lambda t: run_code(t, CSV_TEST)),
+    ("math_inclexcl", "How many integers from 1 to 1000 inclusive are divisible by 3 or 5 but not by 15? End with 'ANSWER: <number>'.", lambda t: ans(t, 401)),
+    ("math_modpow", "Compute 7^2026 mod 13. End with 'ANSWER: <number>'.", lambda t: ans(t, 4)),
+    ("math_pipes", "Pipe A fills a tank in 6 hours, pipe B in 4 hours, and a drain empties a full tank in 12 hours. With all three open on an empty tank, how many minutes until it is full? End with 'ANSWER: <number>'.", lambda t: ans(t, 180)),
+    ("math_digits", "What is the sum of all three-digit numbers whose digits are all odd and all different from each other? End with 'ANSWER: <number>'.", lambda t: ans(t, _odd)),
+    ("logic_order", "Six runners A, B, C, D, E, F finished a race with no ties. B finished before D. A finished immediately before C. E finished last. F finished before A. D finished after C. B did not finish first. A finished before B. Give the full finishing order from first to last as six letters. End with 'ANSWER: <letters>'.", lambda t: ans(t, _order)),
+    ("json_strict", JSON_PROMPT, json_ok),
+    ("sk_grammar", "Oprav chybu v tejto vete a napíš len opravenú vetu: 'Ja som videl dva mačky na ulici.'", lambda t: "dve mačky" in (t or "").lower()),
+    ("sk_translate", "Preložte do angličtiny a odpovedzte len prekladom: 'Zajtra ráno pôjdeme vlakom do Bratislavy.'", lambda t: all(w in (t or "").lower() for w in ("tomorrow", "train", "bratislava"))),
+]
+
+TOOLS = [
+    {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}, "unit": {"type": "string", "enum": ["celsius", "fahrenheit"]}}, "required": ["city", "unit"]}}},
+    {"type": "function", "function": {"name": "run_shell", "description": "Run a shell command and return stdout", "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}},
+    {"type": "function", "function": {"name": "search_web", "description": "Search the web", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+]
+
+
+def tool_call(model, prompt, check):
+    m, _, _ = chat(model, prompt, tools=TOOLS, max_tokens=3000)
+    calls = m.get("tool_calls") or []
+    if not calls:
+        return False
+    f = calls[0]["function"]
+    try:
+        a = json.loads(f["arguments"]) if isinstance(f["arguments"], str) else f["arguments"]
+    except Exception:
+        return False
+    return check(f["name"], a)
+
+
+TOOL_TESTS = [
+    ("tool_weather", "What is the weather in Košice right now? I want it in celsius.", lambda n, a: n == "get_weather" and "ko" in a.get("city", "").lower() and a.get("unit") == "celsius"),
+    ("tool_shell", "Show me the number of lines in /etc/hostname.", lambda n, a: n == "run_shell" and "hostname" in a.get("command", "")),
+    ("tool_search", "Look up who won the 2018 FIFA World Cup.", lambda n, a: n == "search_web" and a.get("query")),
+]
+
+
+# ---------- vision ----------
+
+def font(size):
+    return ImageFont.load_default(size=size)
+
+
+def b64(img):
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def img_ocr():
+    im = Image.new("RGB", (1000, 420), "white")
+    d = ImageDraw.Draw(im)
+    d.text((40, 30), "Invoice reference", fill="black", font=font(34))
+    d.text((40, 90), "K7Q-4M2X-9R", fill="black", font=font(80))
+    d.text((40, 220), "Payment due within 30 days of delivery.", fill="gray", font=font(26))
+    d.text((40, 270), "Late fees of 4.5% apply after the due date.", fill="gray", font=font(26))
+    return im, "k7q-4m2x-9r", "What is the invoice reference code in this image? Reply with only the code."
+
+
+def img_count():
+    random.seed(7)
+    im = Image.new("RGB", (800, 600), "white")
+    d = ImageDraw.Draw(im)
+    pts = []
+    for color, n in (("red", 11), ("blue", 6), ("green", 4)):
+        for _ in range(n):
+            while True:
+                x, y = random.randint(40, 760), random.randint(40, 560)
+                if all((x - a) ** 2 + (y - b) ** 2 > 70 ** 2 for a, b in pts):
+                    break
+            pts.append((x, y))
+            d.ellipse((x - 28, y - 28, x + 28, y + 28), fill=color)
+    return im, "red=11 blue=6", "Count the circles by color. Reply exactly in the form: red=<n> blue=<n> green=<n>"
+
+
+def img_chart():
+    im = Image.new("RGB", (900, 560), "white")
+    d = ImageDraw.Draw(im)
+    vals = {"A": 42, "B": 67, "C": 31, "D": 78, "E": 55}
+    d.text((30, 10), "Monthly sales (units)", fill="black", font=font(30))
+    d.line((80, 500, 860, 500), fill="black", width=3)
+    for i, (k, v) in enumerate(vals.items()):
+        x = 120 + i * 150
+        d.rectangle((x, 500 - v * 5, x + 90, 500), fill=(60, 120, 200))
+        d.text((x + 20, 500 - v * 5 - 40), str(v), fill="black", font=font(32))
+        d.text((x + 35, 510), k, fill="black", font=font(32))
+    return im, "d 78", "In this bar chart, which bar is the tallest and what is its value? Reply as: <letter> <value>"
+
+
+def img_grid():
+    im = Image.new("RGB", (600, 600), "white")
+    d = ImageDraw.Draw(im)
+    for i in range(6):
+        d.line((50 + i * 100, 50, 50 + i * 100, 550), fill="black", width=2)
+        d.line((50, 50 + i * 100, 550, 50 + i * 100), fill="black", width=2)
+    cx, cy = 50 + 1 * 100 + 50, 50 + 3 * 100 + 50
+    d.polygon([(cx, cy - 40), (cx + 12, cy - 12), (cx + 40, cy - 12), (cx + 18, cy + 8), (cx + 26, cy + 38), (cx, cy + 20), (cx - 26, cy + 38), (cx - 18, cy + 8), (cx - 40, cy - 12), (cx - 12, cy - 12)], fill="gold", outline="black")
+    d.rectangle((50 + 4 * 100 + 20, 50 + 20, 50 + 4 * 100 + 80, 50 + 80), fill="red")
+    return im, "star=(4,2) square=(1,5)", "This 5x5 grid has a yellow star and a red square. Rows count from the top, columns from the left, starting at 1. Reply exactly: star=(row,col) square=(row,col)"
+
+
+def img_table():
+    im = Image.new("RGB", (900, 420), "white")
+    d = ImageDraw.Draw(im)
+    rows = [("Item", "Qty", "Price"), ("Bolts", "14", "0.20"), ("Nuts", "23", "0.15"), ("Washers", "9", "0.05"), ("Screws", "31", "0.10")]
+    for r, row in enumerate(rows):
+        for c, cell in enumerate(row):
+            d.rectangle((40 + c * 270, 30 + r * 70, 40 + (c + 1) * 270, 30 + (r + 1) * 70), outline="black", width=2)
+            d.text((60 + c * 270, 45 + r * 70), cell, fill="black", font=font(34))
+    return im, "77", "What is the sum of the Qty column in this table? Reply with only the number."
+
+
+VISION = [("v_ocr", img_ocr, lambda t, a: a in re.sub(r"[^a-z0-9-]", "", (t or "").lower())),
+          ("v_count", img_count, lambda t, a: all(s in re.sub(r"\s", "", (t or "").lower()) for s in ("red=11", "blue=6", "green=4"))),
+          ("v_chart", img_chart, lambda t, a: re.search(r"\bd\b.*78|78.*\bd\b", (t or "").lower()) is not None),
+          ("v_grid", img_grid, lambda t, a: all(s in re.sub(r"\s", "", (t or "").lower()) for s in ("star=(4,2)", "square=(1,5)"))),
+          ("v_table", img_table, lambda t, a: re.search(r"\b77\b", t or "") is not None)]
+
+
+def vision_test(model, make, check):
+    im, answer, q = make()
+    content = [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + b64(im)}}, {"type": "text", "text": q}]
+    m, _, _ = chat(model, content, max_tokens=4000)
+    return check(m.get("content"), answer)
+
+
+# ---------- context ----------
+
+def ctx_test(model, n_ctx, proxy):
+    target = int(min(n_ctx * 0.9, 200000)) - 600
+    line = "Log entry {i}: unit {u} reported status nominal at depot {d}.\n"
+    code = "ZEBRA-%04d-QUARTZ" % random.Random(target).randint(1000, 9999)
+
+    def build(n):
+        mid = n // 2
+        return "".join(line.format(i=i, u=i * 3, d=i % 11) if i != mid else f"Log entry {i}: the vault passphrase is {code}.\n" for i in range(n))
+
+    n = target // 20
+    for _ in range(6):
+        body = build(n)
+        ntok = len(post("/tokenize", {"content": body}, base=proxy)["tokens"])
+        if abs(ntok - target) < target * 0.03 and ntok <= target:
+            break
+        n = int(n * target / ntok * 0.99)
+    q = body + "\nQuestion: what is the vault passphrase mentioned in the log above? Reply with only the passphrase."
+    t = time.time()
+    try:
+        m, tm, _ = chat(model, q, max_tokens=3000, timeout=3000)
+    except Exception as e:
+        return {"tokens": target, "ok": False, "error": str(e)[:120]}
+    return {"tokens": target, "ok": code.lower() in (m.get("content") or "").lower(), "prefill_tps": round(tm.get("prompt_per_second", 0)),
+            "gen_tps_deep": round(tm.get("predicted_per_second", 0), 1), "secs": round(time.time() - t)}
+
+
+def multi_needle(model):
+    codes = ["AMBER-%d" % random.Random(i).randint(100, 999) for i in range(3)]
+    n = 700
+    lines = [f"Memo {i}: routine maintenance completed, nothing unusual to report." for i in range(n)]
+    for k, pos in enumerate((60, 330, 640)):
+        lines[pos] = f"Memo {pos}: the access key number {k + 1} is {codes[k]}."
+    q = "\n".join(lines) + "\n\nList the three access keys (number 1, 2 and 3) from the memos above, one per line."
+    m, _, _ = chat(model, q, max_tokens=3000)
+    t = (m.get("content") or "").upper()
+    return all(c in t for c in codes)
+
+
+# ---------- driver ----------
+
+def vision_capable(key):
+    for l in open(os.path.expanduser("~/jarvis-files/bin/model")):
+        if l.startswith(f'  "{key}|'):
+            return l.strip().strip('"').split("|")[12] == "y"
+    return False
+
+
+def bench(key):
+    res = {"id": key, "text": {}, "tools": {}, "vision": {}}
+    t0 = time.time()
+    chat(key, "hi", max_tokens=4)
+    run = [r for r in get("/running")["running"] if r["model"] == key][0]
+    proxy = run["proxy"]
+    props = get("/props", base=proxy)
+    n_ctx = props["default_generation_settings"]["n_ctx"]
+    meta = get("/v1/models", base=proxy)["data"][0].get("meta", {})
+    res["n_ctx"], res["n_ctx_train"] = n_ctx, meta.get("n_ctx_train")
+    res["vram_mib"] = int(subprocess.check_output(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"]).split()[0])
+    gens = []
+    for _ in range(3):
+        _, tm, _ = chat(key, "List the eight planets in order from the Sun, one sentence each.", max_tokens=300)
+        gens.append(tm.get("predicted_per_second", 0))
+    res["gen_tps"] = round(sorted(gens)[1], 1)
+    for name, prompt, check in TEXT:
+        try:
+            m, _, _ = chat(key, prompt, timeout=700)
+            res["text"][name] = bool(check(m.get("content") or ""))
+        except Exception as e:
+            res["text"][name] = False
+            res.setdefault("errors", {})[name] = str(e)[:100]
+    try:
+        res["text"]["recall_3needle"] = multi_needle(key)
+    except Exception as e:
+        res["text"]["recall_3needle"] = False
+    for name, prompt, check in TOOL_TESTS:
+        try:
+            res["tools"][name] = bool(tool_call(key, prompt, check))
+        except Exception:
+            res["tools"][name] = False
+    if vision_capable(key):
+        for name, make, check in VISION:
+            try:
+                res["vision"][name] = bool(vision_test(key, make, check))
+            except Exception as e:
+                res["vision"][name] = False
+                res.setdefault("errors", {})[name] = str(e)[:100]
+    res["ctx_test"] = ctx_test(key, n_ctx, proxy)
+    res["minutes"] = round((time.time() - t0) / 60, 1)
+    return res
+
+
+def purpose_of(key):
+    for l in open(os.path.expanduser("~/jarvis-files/bin/model")):
+        if l.startswith(f'  "{key}|'):
+            return l.strip().strip('"').split("|")[11]
+    return ""
+
+
+FOCUS = {"coding": lambda n: n.startswith("code_") or n.startswith("tool_"), "agent": lambda n: n.startswith("code_") or n.startswith("tool_"),
+         "cyber": lambda n: n.startswith("code_") or n.startswith("tool_"), "research": lambda n: n in ("recall_3needle", "ctx", "sk_translate", "json_strict"),
+         "OCR": lambda n: n.startswith("v_"), "knowledge": lambda n: n.startswith("math_") or n.startswith("logic")}
+
+
+def grade(r, purpose):
+    t = {**{k: v for k, v in r["text"].items()}, **r["tools"], **r["vision"], "ctx": bool(r.get("ctx_test", {}).get("ok"))}
+    if not t or r.get("error"):
+        return "F", 0.0
+    frac = lambda names: sum(bool(t[n]) for n in names) / len(names) if names else 0
+    allq = frac(list(t))
+    f = FOCUS.get(purpose)
+    names = [n for n in t if f(n)] if f else []
+    q = 0.5 * allq + 0.5 * frac(names) if names else allq
+    tps = r.get("gen_tps", 0)
+    q += 0.04 if tps >= 100 else (-0.04 if tps < 30 else 0)
+    for lim, g in ((0.92, "S"), (0.82, "A"), (0.70, "B"), (0.55, "C"), (0.40, "D")):
+        if q >= lim and (g != "S" or tps >= 60):
+            return g, round(q, 2)
+    return "F", round(q, 2)
+
+
+def report():
+    rows = []
+    for f in sorted(os.listdir(OUT)):
+        r = json.load(open(f"{OUT}/{f}"))
+        tx, tl, vs = r["text"], r["tools"], r["vision"]
+        c = r.get("ctx_test", {})
+        rows.append((r["gen_tps"], r["id"], f"{sum(tx.values())}/{len(tx)}", f"{sum(tl.values())}/{len(tl)}",
+                     f"{sum(vs.values())}/{len(vs)}" if vs else "-", r["n_ctx"], r.get("n_ctx_train") or "-",
+                     "ok" if c.get("ok") else "FAIL", c.get("prefill_tps", "-"), c.get("gen_tps_deep", "-"), grade(r, purpose_of(r["id"]))[0]))
+    print(f"{'model':26} {'tok/s':>6} {'text':>6} {'tools':>6} {'vision':>7} {'ctx':>8} {'train':>8} {'deep':>5} {'pf/s':>6} {'deepgen':>8} {'grade':>5}")
+    for g, i, tx, tl, vs, n, tr, ok, pf, dg, gr in sorted(rows, reverse=True):
+        print(f"{i:26} {g:>6} {tx:>6} {tl:>6} {vs:>7} {n:>8} {tr:>8} {ok:>5} {pf:>6} {dg:>8} {gr:>5}")
+
+
+if __name__ == "__main__":
+    os.makedirs(OUT, exist_ok=True)
+    if sys.argv[1:2] == ["--grades"]:
+        for f in sorted(os.listdir(OUT)):
+            r = json.load(open(f"{OUT}/{f}")); g, q = grade(r, purpose_of(r["id"])); print(r["id"], g, q)
+        sys.exit()
+    if sys.argv[1:2] == ["--report"]:
+        report(); sys.exit()
+    keys = sys.argv[1:]
+    if not keys:
+        keys = [l.split("|")[0].strip().strip('"') for l in open(os.path.expanduser("~/jarvis-files/bin/model")) if re.match(r'^  "[a-z0-9-]+\|', l)]
+    for k in keys:
+        f = f"{OUT}/{k}.json"
+        if os.path.exists(f):
+            continue
+        print("==", k, flush=True)
+        try:
+            r = bench(k)
+        except Exception as e:
+            r = {"id": k, "text": {}, "tools": {}, "vision": {}, "gen_tps": 0, "n_ctx": 0, "error": str(e)[:200]}
+        json.dump(r, open(f, "w"), indent=1)
+        print(json.dumps({x: r.get(x) for x in ("gen_tps", "n_ctx", "ctx_test", "minutes")}), flush=True)
+    print("ALLDONE")
