@@ -4,3 +4,6 @@ __pycache__/
 
 # Claude Code worktrees live here; a `git add -A` once staged them as gitlinks
 .claude/worktrees/
+
+# other projects live in ~/Projects; a blanket add once staged them here
+/Projects/
