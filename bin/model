@@ -3,6 +3,9 @@
 set -uo pipefail
 
 REMOTE="${MODEL_REMOTE:-p620}"
+WOL_HOST="${MODEL_WOL_HOST:-max}"
+WOL_MAC="${MODEL_WOL_MAC:-E0:4F:43:E6:C7:97}"
+WOL_BCAST="${MODEL_WOL_BCAST:-192.168.100.255}"
 TUNNEL="${MODEL_TUNNEL:-llm-tunnel}"
 PI_DIR="${PI_DIR:-$HOME/.pi/agent}"
 OC_DIR="${OC_DIR:-$HOME/.config/opencode}"
@@ -15,6 +18,26 @@ IS_LOCAL=0
 [[ "$(hostname 2>/dev/null)" =~ ^(p620|192\.168\.100\.68)$ ]] && IS_LOCAL=1
 HOSTLBL="client -> $REMOTE"
 [[ "$IS_LOCAL" == 1 ]] && HOSTLBL="$(hostname) (local)"
+
+ensure_remote_awake() { # wake p620 via WoL from max if sleeping
+  [[ "$IS_LOCAL" == 1 || "$REMOTE" != "p620" ]] && return 0
+  ssh -o BatchMode=yes -o ConnectTimeout=4 "$REMOTE" true 2>/dev/null && return 0
+  printf '%sp620 is asleep — sending Wake-on-LAN (%s) via %s...%s\n' "$C_Y" "$WOL_MAC" "$WOL_HOST" "$C_OFF" >&2
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$WOL_HOST" \
+    "python3 -c 'import socket; mac=bytes.fromhex(\"${WOL_MAC//:/}\"); s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1); s.sendto(b\"\\xff\"*6+mac*16,(\"${WOL_BCAST}\",9))'" \
+    2>/dev/null || die "failed to send WoL via $WOL_HOST"
+  printf '  waiting for p620 ' >&2
+  for _ in $(seq 1 45); do
+    if ssh -o BatchMode=yes -o ConnectTimeout=3 "$REMOTE" "curl -sf -m 2 http://127.0.0.1:8000/v1/models >/dev/null" 2>/dev/null; then
+      printf ' %sready%s\n' "$C_G" "$C_OFF" >&2
+      return 0
+    fi
+    printf '.' >&2
+    sleep 2
+  done
+  printf '\n' >&2
+  die "p620 did not wake within 90s"
+}
 
 rsh() { # rsh '<snippet>' — one command, no args
   if [[ "$IS_LOCAL" == 1 ]]; then bash -c "$1"
@@ -400,6 +423,7 @@ pick() {
 }
 
 activate() { # activate <key>
+  ensure_remote_awake
   local key="$1" name quant moe path ctx reasoning tpl
   name=$(field "$key" 2); quant=$(field "$key" 3); moe=$(field "$key" 5)
   path=$(field "$key" 7); ctx=$(field "$key" 8); ngl=$(field "$key" 9); reasoning=$(field "$key" 10); tpl=$(field "$key" 11)
@@ -469,6 +493,7 @@ model — pick a Jarvis model and bring it up
   model stop         unload the running model (llama-swap), or stop llama.service
   model logs         follow llama.service journal
   model tunnel       ensure the local ssh tunnel is up
+  model wake         wake p620 via Wake-on-LAN if sleeping
   model sync         reconcile pi/opencode config to whatever is actually serving :8000
 
   -y, --yes          do not prompt before switching
@@ -499,8 +524,9 @@ case "$cmd" in
   status | st)           cmd_status ;;
   stop)                  cmd_stop ;;
   logs | log)            cmd_logs ;;
-  tunnel)                ensure_tunnel ;;
-  sync)                  cmd_sync ;;
+  tunnel)                ensure_remote_awake; ensure_tunnel ;;
+  wake)                  ensure_remote_awake ;;
+  sync)                  ensure_remote_awake; cmd_sync ;;
   *)
     valid_key "$cmd" || { printf '%sunknown model or command: %s%s\n\n' "$C_R" "$cmd" "$C_OFF"; usage; exit 1; }
     activate "$cmd" ;;

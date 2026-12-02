@@ -1,31 +1,94 @@
+# llama-swap-sub on max:8400 (RTX 5070 Ti 16 GB GDDR7 + Core Ultra 7 270K Plus 24C).
+# Always-on local AI node:
+#   - llm group (exclusive on 5070 Ti, ~14 GB free alongside wyoming-whisper's 2 GB):
+#       * qwen38-27b-gsq-iq3xxs  (online-firma OCR, general 27B + vision, HA voice option)
+#       * hauhau-gemma-e4b       (fast vision subagent, HA voice option, lossless f16 KV, 2 slots)
+#       * spark-x26-4b           (ultra-fast subagent research/coding, 4 slots)
+#   - rag group (CPU-only on 24C 270K Plus -> 0 MiB VRAM, runs concurrently with any LLM!):
+#       * bge-m3                 (multilingual embeddings incl. Slovak -> /v1/embeddings)
+#       * bge-reranker-v2-m3     (multilingual reranker -> /v1/rerank)
+
 healthCheckTimeout: 300
+globalTTL: 600
 logLevel: info
+logTimeFormat: rfc3339
 
 macros:
   llama: /home/ocino/llama.cpp-sub/build/bin/llama-server
   dir: /mnt/models2/subagents
   common: >-
-    -ngl 99 --jinja -fa on -ctk q8_0 -ctv q8_0 -c 32768 --parallel 1 -t 6 --host 127.0.0.1
+    -ngl 99
+    --jinja
+    -fa on
+    -b 4096 -ub 1024
+    --no-warmup
+    --fit on --fit-target 512
+    --parallel 1
+    -t 8
+    --host 127.0.0.1
 
 models:
-  "hauhau-gemma-e4b":
-    name: "HauhauCS Gemma-4-E4B Q4_K_M (subagent research)"
+  "qwen38-27b-gsq-iq3xxs":
+    name: "Qwen3.8-27B GSQ-RCO IQ3_XXS (5070 Ti, MTP + vision)"
+    description: "Always-on 27B vision/OCR model on max 5070 Ti (drives online-firma without evicting p620)."
     cmd: >-
-      ${llama} -m ${dir}/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf ${common} --port ${PORT}
+      ${llama} -m ${dir}/Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf
+      ${common} -ctk q8_0 -ctv q4_0 --fit-target 1024
+      --spec-type draft-mtp --spec-draft-n-max 4 --spec-draft-n-ubatch 512
+      --chat-template-file ${dir}/qwen38-27b-unsloth.jinja
+      --reasoning-effort low --reasoning-budget 2048
+      --mmproj ${dir}/mmproj-Qwen3.8-27B-BF16.gguf
+      --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0.05
+      --port ${PORT}
     ttl: 600
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
 
-  "mellum-mtp":
-    name: "Mellum2.1 12B-A2.5B Thinking MTP Q4_K_M (subagent coder)"
+  "hauhau-gemma-e4b":
+    name: "HauhauCS Gemma-4-E4B Q4_K_M (5070 Ti, vision, 2 slots)"
+    description: "Fast vision subagent + HA voice candidate on max 5070 Ti (lossless f16 KV, cache reuse, DRY)."
     cmd: >-
-      ${llama} -m ${dir}/Mellum2.1-12B-A2.5B-Thinking-MTP-Q4_K_M.gguf ${common} --spec-type draft-mtp --port ${PORT}
+      ${llama} -m ${dir}/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf
+      ${common} --parallel 2 -ctk f16 -ctv f16 --cache-reuse 256
+      --mmproj ${dir}/mmproj-Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-f16.gguf
+      --temp 0.7 --top-p 0.95 --top-k 40 --min-p 0.05
+      --dry-multiplier 0.6 --dry-base 1.75 --dry-allowed-length 3 --dry-penalty-last-n 1024
+      --port ${PORT}
     ttl: 600
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
+
+  "spark-x26-4b":
+    name: "Spark-X2.6-4B GSQ-RCO IQ4_XS (5070 Ti, 4 slots)"
+    description: "Ultra-fast subagent coder/researcher on max 5070 Ti (4 parallel slots, cache reuse, DRY)."
+    cmd: >-
+      ${llama} -m ${dir}/Spark-X2.6-4B-GSQ-RCO-IQ4_XS.gguf
+      ${common} -b 2048 -ub 512 --parallel 4 -ctk q8_0 -ctv q8_0 --cache-reuse 256
+      --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0.05
+      --dry-multiplier 0.6 --dry-base 1.75 --dry-allowed-length 3 --dry-penalty-last-n 1024
+      --port ${PORT}
+    ttl: 600
+
+  "bge-m3":
+    name: "BGE-M3 Q8_0 (CPU embeddings, multilingual/Slovak)"
+    description: "Local embedding endpoint (/v1/embeddings) on CPU (0 MiB VRAM) for ObsidianVault, Wiki, and Big G RAG."
+    cmd: >-
+      ${llama} -m ${dir}/rag/bge-m3-Q8_0.gguf
+      -ngl 0 --embedding --pooling cls -c 8192 -b 2048 -ub 2048
+      --parallel 4 -t 12 --no-warmup --host 127.0.0.1 --port ${PORT}
+    ttl: 1800
+
+  "bge-reranker-v2-m3":
+    name: "BGE-Reranker-v2-M3 Q8_0 (CPU reranker, multilingual/Slovak)"
+    description: "Local reranking endpoint (/v1/rerank) on CPU (0 MiB VRAM) for RAG pipelines."
+    cmd: >-
+      ${llama} -m ${dir}/rag/bge-reranker-v2-m3-Q8_0.gguf
+      -ngl 0 --reranking --pooling rank -c 8192 -b 2048 -ub 2048
+      --parallel 2 -t 12 --no-warmup --host 127.0.0.1 --port ${PORT}
+    ttl: 1800
 
 groups:
-  subagents:
+  llm:
+    swap: true
+    exclusive: false
+    members: ["qwen38-27b-gsq-iq3xxs", "hauhau-gemma-e4b", "spark-x26-4b"]
+  rag:
     swap: false
     exclusive: false
-    members: ["hauhau-gemma-e4b", "mellum-mtp"]
+    members: ["bge-m3", "bge-reranker-v2-m3"]

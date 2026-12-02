@@ -93,6 +93,21 @@ JSON_PROMPT = ("Return ONLY a JSON object, no prose, no code fence, with exactly
                '"name" (the string "Kosice"), "population_rank" (integer 2), "tags" (an array of exactly 3 distinct lowercase strings), '
                '"meta" (an object with key "ok" set to true and key "n" set to 7).')
 
+INVOICE_SK_PROMPT = (
+    "Z nasledujúceho textu faktúry vráť IBA čistý JSON objekt (žiadny text okolo, žiadne ```) s kľúčmi: "
+    '"supplier" (string), "ico" (string 8 číslic), "invoice_no" (string), "currency" (string), '
+    '"subtotal" (number), "vat" (number), "total" (number).\n\n'
+    "Dodávateľ: ALFA Servis s.r.o., IČO: 47123456, DIČ: 2023456789\n"
+    "Faktúra č. 2026-0142 | Mena: EUR\n"
+    "Základ DPH 23%: 100,00 € | DPH 23%: 23,00 € | Celkom k úhrade: 123,00 €"
+)
+
+LOOP_PROMPT = (
+    "Explain how Linux virtual memory, page tables, TLB caching, demand paging, copy-on-write, "
+    "and swap work together in 5 concise, distinct numbered sections (~500 words total). "
+    "Do not repeat sentences or bullet points."
+)
+
 
 def json_ok(t):
     try:
@@ -102,6 +117,38 @@ def json_ok(t):
     return (set(d) == {"name", "population_rank", "tags", "meta"} and d["name"] == "Kosice" and d["population_rank"] == 2
             and isinstance(d["tags"], list) and len(d["tags"]) == 3 and len(set(d["tags"])) == 3
             and all(isinstance(x, str) and x == x.lower() for x in d["tags"]) and d["meta"] == {"ok": True, "n": 7})
+
+
+def invoice_sk_ok(t):
+    try:
+        d = json.loads((t or "").strip())
+    except Exception:
+        return False
+    return (
+        isinstance(d, dict)
+        and "alfa" in str(d.get("supplier", "")).lower()
+        and str(d.get("ico", "")).replace(" ", "") == "47123456"
+        and "2026-0142" in str(d.get("invoice_no", ""))
+        and str(d.get("currency", "")).upper() == "EUR"
+        and abs(float(d.get("subtotal", -1)) - 100.0) < 0.01
+        and abs(float(d.get("vat", -1)) - 23.0) < 0.01
+        and abs(float(d.get("total", -1)) - 123.0) < 0.01
+    )
+
+
+def no_loop_ok(t):
+    words = re.findall(r"[a-z0-9]+", (t or "").lower())
+    if len(words) < 180:
+        return False
+    ngrams = [tuple(words[i:i + 6]) for i in range(len(words) - 5)]
+    if not ngrams:
+        return False
+    counts = {}
+    for g in ngrams:
+        counts[g] = counts.get(g, 0) + 1
+    unique_ratio = len(counts) / len(ngrams)
+    max_rep = max(counts.values())
+    return unique_ratio >= 0.85 and max_rep <= 3
 
 
 def ans(t, want):
@@ -120,6 +167,8 @@ TEXT = [
     ("math_digits", "What is the sum of all three-digit numbers whose digits are all odd and all different from each other? End with 'ANSWER: <number>'.", lambda t: ans(t, _odd)),
     ("logic_order", "Six runners A, B, C, D, E, F finished a race with no ties. B finished before D. A finished immediately before C. E finished last. F finished before A. D finished after C. B did not finish first. A finished before B. Give the full finishing order from first to last as six letters. End with 'ANSWER: <letters>'.", lambda t: ans(t, _order)),
     ("json_strict", JSON_PROMPT, json_ok),
+    ("json_invoice_sk", INVOICE_SK_PROMPT, invoice_sk_ok),
+    ("anti_loop_500w", LOOP_PROMPT, no_loop_ok),
     ("sk_grammar", "Oprav chybu v tejto vete a napíš len opravenú vetu: 'Ja som videl dva mačky na ulici.'", lambda t: "dve mačky" in (t or "").lower()),
     ("sk_translate", "Preložte do angličtiny a odpovedzte len prekladom: 'Zajtra ráno pôjdeme vlakom do Bratislavy.'", lambda t: all(w in (t or "").lower() for w in ("tomorrow", "train", "bratislava"))),
 ]
@@ -418,8 +467,38 @@ def report():
         print(f"{i:26} {g:>6} {tx:>6} {tl:>6} {vs:>7} {n:>8} {tr:>8} {ok:>5} {pf:>6} {dg:>8} {gr:>5}")
 
 
+def quick_gate(keys):
+    """Fast ~30s regression gate: strict JSON, Slovak invoice JSON, Slovak grammar, anti-loop, tool call."""
+    quick_text = [t for t in TEXT if t[0] in ("json_strict", "json_invoice_sk", "sk_grammar", "anti_loop_500w")]
+    quick_tool = [t for t in TOOL_TESTS if t[0] == "tool_weather"]
+    for k in keys:
+        chat(k, "hi", max_tokens=4)
+        res = {}
+        tps_vals = []
+        for name, prompt, check in quick_text:
+            try:
+                m, tm, _ = chat(k, prompt, max_tokens=2048, timeout=180)
+                txt = m.get("content") or ""
+                res[name] = "PASS" if check(txt) else "FAIL"
+                if tm.get("predicted_per_second"):
+                    tps_vals.append(tm["predicted_per_second"])
+            except Exception as e:
+                res[name] = f"ERR({str(e)[:30]})"
+        for name, prompt, check in quick_tool:
+            try:
+                res[name] = "PASS" if tool_call(k, prompt, check) else "FAIL"
+            except Exception:
+                res[name] = "ERR"
+        avg_tps = round(sum(tps_vals) / len(tps_vals), 1) if tps_vals else 0
+        passed = sum(v == "PASS" for v in res.values())
+        print(f"{k:24} {passed}/{len(res)}  {avg_tps:5.1f} t/s  " + " ".join(f"{n}={v}" for n, v in res.items()), flush=True)
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
+    if sys.argv[1:2] == ["--quick"]:
+        qkeys = sys.argv[2:] or [l.split("|")[0].strip().strip('"') for l in open(os.path.expanduser("~/jarvis-files/bin/model")) if re.match(r'^  "[a-z0-9-]+\|', l)]
+        quick_gate(qkeys); sys.exit()
     if sys.argv[1:2] == ["--retry-ctx"]:
         retry_ctx(); sys.exit()
     if sys.argv[1:2] == ["--retry"]:
