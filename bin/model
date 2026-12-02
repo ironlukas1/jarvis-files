@@ -83,27 +83,27 @@ rexec() { # rexec [args...]  — script on stdin, args as $1..$n
 # eco and q38-27b-q5 are llama-swap aliases now (same weights as qwen3-coder-30b and planner), so
 # scripts that still say "eco" keep resolving — but eco's old Qwen-card sampling flags are gone with its entry.
 MODELS=(
-  "mellum-mtp|Mellum2.1 12B MTP|Q4_K_M MTP|8.4 GiB|0|175|/mnt/models3/new/mellum-mtp/Mellum2.1-12B-A2.5B-Thinking-MTP-Q4_K_M.gguf|131072|99|||coding|n|B"
-  "cyber-tiel-35b|Cyber-Tiel-Coder 35B-A3B|IQ4_XS MTP|16.9 GiB|0|173|/mnt/models3/new/cyber-tiel/Cyber-Tiel-Coder-35B-A3B-MTP-UD-IQ4_XS.gguf|169984|99|||cyber|y|B"
+  "mellum-mtp|Mellum2.1 12B MTP|Q4_K_M MTP|8.4 GiB|0|175|/mnt/models3/new/mellum-mtp/Mellum2.1-12B-A2.5B-Thinking-MTP-Q4_K_M.gguf|131072|99|||coding|n|A"
+  "cyber-tiel-35b|Cyber-Tiel-Coder 35B-A3B|IQ4_XS MTP|16.9 GiB|0|173|/mnt/models3/new/cyber-tiel/Cyber-Tiel-Coder-35B-A3B-MTP-UD-IQ4_XS.gguf|169984|99|||cyber|y|S"
   "spark-x26-4b|Spark-X2.6 4B|IQ4_XS|2.4 GiB|0|172|/mnt/models3/new/spark/Spark-X2.6-4B-GSQ-RCO-IQ4_XS.gguf|859392|99|||research|n|S"
-  "mellum-abl|Mellum2.1 12B abliterated|Q4_K_M|7.5 GiB|0|170|/mnt/models3/new/mellum-abl/Mellum2.1-12B-A2.5B-Thinking-Abliterated-Q4_K_M.gguf|131072|99|||coding|n|B"
-  "qwen3-coder-30b|Qwen3 Coder 30B|Q4_K_M|17.3 GiB|0|162|/mnt/models2/coder/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf|99328|99|off||coding|n|B"
-  "gemma26-heretic|Gemma-4 26B-A4B heretic|Q4_K_M|15.6 GiB|0|128|/mnt/models3/new/gemma26-heretic/gemma-4-26B-A4B-it-uncensored-heretic-Q4_K_M.gguf|262144|99|||uncensored|y|A"
+  "mellum-abl|Mellum2.1 12B abliterated|Q4_K_M|7.5 GiB|0|170|/mnt/models3/new/mellum-abl/Mellum2.1-12B-A2.5B-Thinking-Abliterated-Q4_K_M.gguf|131072|99|||coding|n|A"
+  "qwen3-coder-30b|Qwen3 Coder 30B|Q4_K_M|17.3 GiB|0|162|/mnt/models2/coder/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf|99328|99|off||coding|n|A"
+  "gemma26-heretic|Gemma-4 26B-A4B heretic|Q4_K_M|15.6 GiB|0|128|/mnt/models3/new/gemma26-heretic/gemma-4-26B-A4B-it-uncensored-heretic-Q4_K_M.gguf|262144|99|||uncensored|y|S"
   "hauhau-gemma-e4b|HauhauCS Gemma-4 E4B|Q4_K_M|5.0 GiB|0|126|/mnt/models3/new/hauhau-gemma/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf|131072|99|||research|y|S"
-  "flint-abl|Flint 40B-A2.5B abliterated|IQ4_XS|19.9 GiB|0|121|/mnt/models3/new/flint-abl/Flint-40B-A2.5B-abliterated-IQ4_XS.gguf|146688|99|||agent|n|B"
+  "flint-abl|Flint 40B-A2.5B abliterated|IQ4_XS|19.9 GiB|0|121|/mnt/models3/new/flint-abl/Flint-40B-A2.5B-abliterated-IQ4_XS.gguf|146688|99|||agent|n|S"
   "flint-q3|Flint 40B-A2.5B|UD-Q3_K_XL|17.2 GiB|0|111|/mnt/models3/new/flint-unsloth/flint-UD-Q3_K_XL.gguf|262144|99|||agent|n|A"
   "raon-mini|Raon-1-mini|Q4_K_M|18.3 GiB|0|89|/mnt/models2/candidates/raon-1-mini-gguf/raon-1-mini-preview-Q4_K_M.gguf|65536|99|on||thinking|n|A"
-  "coder-next-80b|Qwen3-Coder-Next 80B-A3B|UD-IQ3_XXS|26.5 GiB|0|81|/mnt/models3/new/coder-next/Qwen3-Coder-Next-UD-IQ3_XXS.gguf|65536|99|||coding|n|B"
+  "coder-next-80b|Qwen3-Coder-Next 80B-A3B|UD-IQ3_XXS|26.5 GiB|0|81|/mnt/models3/new/coder-next/Qwen3-Coder-Next-UD-IQ3_XXS.gguf|65536|99|||coding|n|A"
   "nemotron-bolt-74b|Nemotron-3.5-Bolt 74B-A9B|IQ2_S QAT|20.5 GiB|0|80|/mnt/models3/new/nemotron-bolt/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB_QAT_IQ2_S.gguf|70400|99|||general|y|A"
-  "cyjin-cyber-27b|Qwen3.8 27B Cyber|IQ4_XS MTP|15.4 GiB|0|76|/mnt/models3/new/cyjin-cyber/Qwen3.8-27B-Uncensored-Cyber-IQ4_XS-imatrix-fromq8-plus-mtp.gguf|125440|99|low||cyber|n|C"
-  "hauhau-qwen-27b|HauhauCS Qwen3.8 27B|Q4_K_P MTP|16.7 GiB|0|68|/mnt/models3/new/hauhau-qwen/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-Q4_K_P.gguf|57856|99|low||uncensored|y|A"
-  "swift15-heretic|Swift-1.5 Qwen3.8 27B Heretic|IQ3_S MTP|11.3 GiB|0|65|/mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-IQ3_S-mtp.gguf|176128|99|low|/home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja|uncensored|y|A"
+  "cyjin-cyber-27b|Qwen3.8 27B Cyber|IQ4_XS MTP|15.4 GiB|0|76|/mnt/models3/new/cyjin-cyber/Qwen3.8-27B-Uncensored-Cyber-IQ4_XS-imatrix-fromq8-plus-mtp.gguf|125440|99|low||cyber|n|B"
+  "hauhau-qwen-27b|HauhauCS Qwen3.8 27B|Q4_K_P MTP|16.7 GiB|0|68|/mnt/models3/new/hauhau-qwen/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-Q4_K_P.gguf|57856|99|low||uncensored|y|S"
+  "swift15-heretic|Swift-1.5 Qwen3.8 27B Heretic|IQ3_S MTP|11.3 GiB|0|65|/mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-IQ3_S-mtp.gguf|176128|99|low|/home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja|uncensored|y|S"
   "qwen38-27b-gsq-iq3xxs|Qwen3.8 27B GSQ-RCO|IQ3_XXS MTP|9.7 GiB|0|65|/mnt/models2/candidates/qwen38-27b-gsq-rco/Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf|213504|99|low|/home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja|general|y|S"
   "muse-heretic-30b|Muse-Glimmer 30B heretic|UD-Q4_K_XL|14.8 GiB|0|45|/mnt/models3/new/muse-heretic/Muse-Glimmer-30B-Uncensored-Heretic-UD-Q4_K_XL.gguf|131072|99|||uncensored|y|A"
   "orca-27b|OrcaSAQ-2 Cyber 27B|GGUF|14.6 GiB|0|44|/mnt/models3/new/orca/OrcaSAQ-2-27B-Uncensored.gguf|228352|99|low||cyber|n|A"
   "ocr-vlm|Qwen3.8 27B Vision|UD-IQ4_XS|14.2 GiB|0|43|/home/ocino/models-27b/Qwen3.8-27B-UD-IQ4_XS.gguf|225024|99|off||OCR|y|A"
   "ornith-122b-q3km|Ornith-1.5 122B|Q3_K_M|54 GiB|0|39|/mnt/models3/ornith-1.5-122b/ornith-1.5-122b-Q3_K_M.gguf|32768|99|||knowledge|y|A"
-  "flash-next-abl-iq2xs|Qwen3.8 FN abliterated|IQ2_XS|63 GiB|0|31|/mnt/models2/candidates/flash-next-abliterated/IQ2_XS/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ2_XS-00001-of-00002.gguf|131072|99|||uncensored|y|B"
+  "flash-next-abl-iq2xs|Qwen3.8 FN abliterated|IQ2_XS|63 GiB|0|31|/mnt/models2/candidates/flash-next-abliterated/IQ2_XS/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ2_XS-00001-of-00002.gguf|131072|99|||uncensored|y|A"
 )
 
 C_OFF=$'\e[0m'; C_DIM=$'\e[2m'; C_B=$'\e[1m'; C_G=$'\e[32m'; C_Y=$'\e[33m'; C_R=$'\e[31m'; C_C=$'\e[36m'
@@ -203,22 +203,34 @@ write_pi_config() { # write_pi_config <key>
   for rec in "${MODELS[@]}"; do
     IFS='|' read -r rkey rname rquant _ _ _ _ rctx _ rreason _ <<<"$rec"
     models=$(jq --arg i "$rkey" --arg n "$rname $rquant" --argjson c "${rctx:-128000}" --arg r "$rreason" \
-      '. += [{id:$i, name:$n, contextWindow:$c, reasoning:($r != "off")}]' <<<"$models")
+      '. += [{id:$i, name:$n, contextWindow:$c, reasoning:($r != "off")} + (if $r != "off" then {thinkingLevelMap:{off:"none"}} else {} end)]' <<<"$models")
   done
+  # llama-swap serves candidates that have no MODELS row yet; list them too so pi presets can use them.
+  local cfg; cfg="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../models/llama-swap-config.yaml"
+  if [[ -f "$cfg" ]] && command -v yq >/dev/null; then
+    models=$(yq -o=json '.models' "$cfg" | jq -c --argjson have "$models" '
+      ($have | map(.id)) as $ids
+      | to_entries | map(select(.key as $k | ($ids | index($k) | not) and (["comfyui","dumb"] | index($k) | not))
+          | {id:.key, name:(.value.name // .key), contextWindow:128000, reasoning:true, thinkingLevelMap:{off:"none"}})
+      | $have + .')
+  fi
   local tmp; tmp=$(mktemp)
   # `local` (bin/local, the laptop-local LLM) registers its own provider here; keep it.
   local keep='null'
   [[ -f "$PI_DIR/models.json" ]] && keep=$(jq -c '.providers.local // null' "$PI_DIR/models.json" 2>/dev/null || echo null)
-  jq -n --argjson m "$models" --argjson keep "$keep" '
+  local keepmax='null'
+  [[ -f "$PI_DIR/models.json" ]] && keepmax=$(jq -c '.providers.maxgpu // null' "$PI_DIR/models.json" 2>/dev/null || echo null)
+  jq -n --argjson m "$models" --argjson keep "$keep" --argjson keepmax "$keepmax" '
     { providers: ({
         llamacpp: { baseUrl:"http://localhost:8000/v1", api:"openai-completions", apiKey:"local",
                     models: $m }
-      } + (if $keep then {local: $keep} else {} end)) }' >"$tmp" && mv "$tmp" "$PI_DIR/models.json" || { rm -f "$tmp"; printf '  %spi          gen failed%s\n' "$C_Y" "$C_OFF"; return 1; }
+      } + (if $keep then {local: $keep} else {} end) + (if $keepmax then {maxgpu: $keepmax} else {} end)) }' >"$tmp" && mv "$tmp" "$PI_DIR/models.json" || { rm -f "$tmp"; printf '  %spi          gen failed%s\n' "$C_Y" "$C_OFF"; return 1; }
 
   local s="$PI_DIR/settings.json"; [[ -f "$s" ]] || echo '{}' >"$s"
   tmp=$(mktemp)
   jq --arg m "$model_id" '.defaultProvider="llamacpp" | .defaultModel=$m' "$s" >"$tmp" && mv "$tmp" "$s"
   info "  pi          default -> llamacpp / $model_id"
+  "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/pi-ctx" 2>/dev/null || true
 }
 
 write_omp_config() { # registers the p620 models with omp (oh-my-pi); never touches its default model

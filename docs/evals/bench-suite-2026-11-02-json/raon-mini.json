@@ -1,0 +1,36 @@
+{
+ "id": "raon-mini",
+ "text": {
+  "code_topo": true,
+  "code_eval": "cut",
+  "code_window": true,
+  "code_csv": true,
+  "math_inclexcl": true,
+  "math_modpow": true,
+  "math_pipes": true,
+  "math_digits": true,
+  "logic_order": true,
+  "json_strict": true,
+  "sk_grammar": false,
+  "sk_translate": true,
+  "recall_3needle": true
+ },
+ "tools": {
+  "tool_weather": true,
+  "tool_shell": true,
+  "tool_search": true
+ },
+ "vision": {},
+ "n_ctx": 65536,
+ "n_ctx_train": 262144,
+ "vram_mib": 19406,
+ "gen_tps": 89.1,
+ "ctx_test": {
+  "tokens": 58382,
+  "ok": true,
+  "prefill_tps": 1825,
+  "gen_tps_deep": 66.5,
+  "secs": 33
+ },
+ "minutes": 3.4
+}

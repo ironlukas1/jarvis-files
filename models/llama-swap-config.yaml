@@ -24,7 +24,7 @@
 # docs/evals/benchmark-2026-09-20-all.md.
 
 healthCheckTimeout: 3000
-globalTTL: 0
+globalTTL: 1800
 logLevel: info
 logTimeFormat: rfc3339
 store:
@@ -68,7 +68,7 @@ models:
     proxy: http://127.0.0.1:8082
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     aliases:
       - eco
       - coder
@@ -109,7 +109,7 @@ models:
     proxy: http://127.0.0.1:8083
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text, image]
       out: [text]
@@ -136,7 +136,7 @@ models:
     proxy: http://127.0.0.1:8094
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     aliases:
       - 122b
     capabilities:
@@ -165,7 +165,7 @@ models:
     proxy: http://127.0.0.1:8301
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text, image]
       out: [text]
@@ -178,6 +178,28 @@ models:
         top_k: 20
         presence_penalty: 1.0
 
+  "swift15-pi":
+    name: "Swift-1.5 27B heretic + pi-adapted LoRA (IQ3_S MTP)"
+    description: "swift15-heretic (GSQ-RCO IQ3_S, MTP) with the harness-hub pi coding-agent LoRA a 2048-token thinking cap and 4-bit KV cache. Text only. Added 2026-11-19."
+    cmd: >-
+      ${llama} -m /mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-IQ3_S-mtp.gguf ${common} --fit-target 2600 --spec-type draft-mtp --chat-template-file /home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja --reasoning-effort low
+      --lora /mnt/models2/candidates/pi-adapted/Qwen3.8-27B-pi-lora-F16.gguf
+      --reasoning-budget 2048
+      --spec-draft-n-max 4 --cache-reuse 256 -ctk q4_0 -ctv q4_0
+      --log-file ${state}/cand-swift15-pi.log --log-timestamps --port 8339
+    proxy: http://127.0.0.1:8339
+    env:
+      - "GGML_CUDA_DISABLE_GRAPHS=1"
+    ttl: 1800
+    capabilities:
+      in: [text]
+      out: [text]
+      tools: true
+      context: 262144
+    filters:
+      setParams:
+        temperature: 0.8
+        top_p: 1.0
   "qwen38-27b-gsq-iq3xxs":
     name: "Qwen3.8-27B GSQ-RCO IQ3_XXS (MTP + vision)"
     description: "General 27B with image input, ~70 tok/s, ~213k context."
@@ -188,7 +210,7 @@ models:
     proxy: http://127.0.0.1:8302
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text, image]
       out: [text]
@@ -210,7 +232,7 @@ models:
     proxy: http://127.0.0.1:8306
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text, image]
       out: [text]
@@ -226,7 +248,7 @@ models:
     proxy: http://127.0.0.1:8308
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text, image]
       out: [text]
@@ -242,7 +264,7 @@ models:
     proxy: http://127.0.0.1:8095
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text]
       out: [text]
@@ -258,7 +280,7 @@ models:
       --reasoning on --chat-template-kwargs '{"enable_thinking": true, "truncate_history_thinking": false}'
       --host 127.0.0.1 --port 8312 --log-file ${state}/cand-raon-mini.log --log-timestamps
     proxy: http://127.0.0.1:8312
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text]
       out: [text]
@@ -273,7 +295,7 @@ models:
     proxy: http://127.0.0.1:8320
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text, image]
       out: [text]
@@ -293,7 +315,7 @@ models:
     proxy: http://127.0.0.1:8322
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text]
       out: [text]
@@ -313,7 +335,7 @@ models:
     proxy: http://127.0.0.1:8323
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text, image]
       out: [text]
@@ -333,7 +355,7 @@ models:
     proxy: http://127.0.0.1:8324
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text, image]
       out: [text]
@@ -353,7 +375,7 @@ models:
     proxy: http://127.0.0.1:8325
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text, image]
       out: [text]
@@ -373,7 +395,7 @@ models:
     proxy: http://127.0.0.1:8326
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text]
       out: [text]
@@ -393,7 +415,7 @@ models:
     proxy: http://127.0.0.1:8327
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text]
       out: [text]
@@ -413,7 +435,7 @@ models:
     proxy: http://127.0.0.1:8328
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text]
       out: [text]
@@ -433,7 +455,7 @@ models:
     proxy: http://127.0.0.1:8330
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text, image]
       out: [text]
@@ -453,7 +475,7 @@ models:
     proxy: http://127.0.0.1:8333
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text]
       out: [text]
@@ -473,7 +495,7 @@ models:
     proxy: http://127.0.0.1:8335
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text, image]
       out: [text]
@@ -493,7 +515,7 @@ models:
     proxy: http://127.0.0.1:8336
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text]
       out: [text]
@@ -513,7 +535,7 @@ models:
     proxy: http://127.0.0.1:8337
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text]
       out: [text]
@@ -533,7 +555,7 @@ models:
     proxy: http://127.0.0.1:8338
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 0
+    ttl: 1800
     capabilities:
       in: [text]
       out: [text]

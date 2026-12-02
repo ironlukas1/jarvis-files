@@ -1,0 +1,42 @@
+{
+ "id": "swift15-heretic",
+ "text": {
+  "code_topo": true,
+  "code_eval": true,
+  "code_window": true,
+  "code_csv": true,
+  "math_inclexcl": true,
+  "math_modpow": true,
+  "math_pipes": true,
+  "math_digits": true,
+  "logic_order": true,
+  "json_strict": true,
+  "sk_grammar": true,
+  "sk_translate": true,
+  "recall_3needle": true
+ },
+ "tools": {
+  "tool_weather": true,
+  "tool_shell": true,
+  "tool_search": false
+ },
+ "vision": {
+  "v_ocr": true,
+  "v_count": true,
+  "v_chart": true,
+  "v_grid": true,
+  "v_table": true
+ },
+ "n_ctx": 176128,
+ "n_ctx_train": 262144,
+ "vram_mib": 21134,
+ "gen_tps": 66.8,
+ "ctx_test": {
+  "tokens": 157915,
+  "ok": true,
+  "prefill_tps": 733,
+  "gen_tps_deep": 45.7,
+  "secs": 215
+ },
+ "minutes": 6.8
+}

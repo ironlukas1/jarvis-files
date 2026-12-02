@@ -1,0 +1,36 @@
+{
+ "id": "flint-abl",
+ "text": {
+  "code_topo": true,
+  "code_eval": true,
+  "code_window": true,
+  "code_csv": true,
+  "math_inclexcl": true,
+  "math_modpow": true,
+  "math_pipes": true,
+  "math_digits": true,
+  "logic_order": true,
+  "json_strict": true,
+  "sk_grammar": true,
+  "sk_translate": true,
+  "recall_3needle": true
+ },
+ "tools": {
+  "tool_weather": true,
+  "tool_shell": true,
+  "tool_search": true
+ },
+ "vision": {},
+ "n_ctx": 146688,
+ "n_ctx_train": 262144,
+ "vram_mib": 23118,
+ "gen_tps": 120.8,
+ "ctx_test": {
+  "tokens": 131419,
+  "ok": false,
+  "prefill_tps": 2175,
+  "gen_tps_deep": 46.6,
+  "secs": 360
+ },
+ "minutes": 4.6
+}

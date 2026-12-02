@@ -1,0 +1,42 @@
+{
+ "id": "muse-heretic-30b",
+ "text": {
+  "code_topo": true,
+  "code_eval": "cut",
+  "code_window": true,
+  "code_csv": true,
+  "math_inclexcl": true,
+  "math_modpow": true,
+  "math_pipes": true,
+  "math_digits": true,
+  "logic_order": true,
+  "json_strict": true,
+  "sk_grammar": true,
+  "sk_translate": true,
+  "recall_3needle": true
+ },
+ "tools": {
+  "tool_weather": true,
+  "tool_shell": true,
+  "tool_search": true
+ },
+ "vision": {
+  "v_ocr": true,
+  "v_count": true,
+  "v_chart": true,
+  "v_grid": true,
+  "v_table": true
+ },
+ "n_ctx": 131072,
+ "n_ctx_train": 131072,
+ "vram_mib": 18156,
+ "gen_tps": 44.6,
+ "ctx_test": {
+  "tokens": 117364,
+  "ok": true,
+  "prefill_tps": 1226,
+  "gen_tps_deep": 29.9,
+  "secs": 101
+ },
+ "minutes": 9.3
+}

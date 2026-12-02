@@ -1,0 +1,36 @@
+{
+ "id": "mellum-mtp",
+ "text": {
+  "code_topo": true,
+  "code_eval": "cut",
+  "code_window": true,
+  "code_csv": true,
+  "math_inclexcl": true,
+  "math_modpow": true,
+  "math_pipes": true,
+  "math_digits": true,
+  "logic_order": true,
+  "json_strict": true,
+  "sk_grammar": false,
+  "sk_translate": true,
+  "recall_3needle": true
+ },
+ "tools": {
+  "tool_weather": true,
+  "tool_shell": true,
+  "tool_search": true
+ },
+ "vision": {},
+ "n_ctx": 131072,
+ "n_ctx_train": 131072,
+ "vram_mib": 10196,
+ "gen_tps": 208.4,
+ "ctx_test": {
+  "tokens": 117364,
+  "ok": false,
+  "prefill_tps": 3858,
+  "gen_tps_deep": 128.9,
+  "secs": 139
+ },
+ "minutes": 2.3
+}

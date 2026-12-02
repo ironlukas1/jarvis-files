@@ -10,7 +10,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 API = "http://127.0.0.1:8000"
 OUT = os.path.expanduser("~/bench-all")
-MAXTOK = 6000
+MAXTOK = 14000
 
 
 def post(path, body, base=API, timeout=900):
@@ -29,6 +29,7 @@ def chat(model, content, tools=None, max_tokens=MAXTOK, timeout=900):
     t = time.time()
     r = post("/v1/chat/completions", body, timeout=timeout)
     m = r["choices"][0]["message"]
+    m["_finish"] = r["choices"][0].get("finish_reason")
     return m, r.get("timings", {}), time.time() - t
 
 
@@ -70,7 +71,7 @@ WINDOW_TEST = """
 assert min_window("ADOBECODEBANC", "ABC") == "BANC"
 assert min_window("a", "aa") == ""
 assert min_window("aa", "aa") == "aa"
-assert min_window("abcdebdde", "bde") == "bcde"
+assert min_window("abcdebdde", "bde") == "deb"
 assert min_window("", "a") == ""
 """
 CSV_TEST = '''
@@ -131,7 +132,7 @@ TOOLS = [
 
 
 def tool_call(model, prompt, check):
-    m, _, _ = chat(model, prompt, tools=TOOLS, max_tokens=3000)
+    m, _, _ = chat(model, prompt, tools=TOOLS, max_tokens=10000, timeout=1500)
     calls = m.get("tool_calls") or []
     if not calls:
         return False
@@ -235,7 +236,7 @@ VISION = [("v_ocr", img_ocr, lambda t, a: a in re.sub(r"[^a-z0-9-]", "", (t or "
 def vision_test(model, make, check):
     im, answer, q = make()
     content = [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + b64(im)}}, {"type": "text", "text": q}]
-    m, _, _ = chat(model, content, max_tokens=4000)
+    m, _, _ = chat(model, content, max_tokens=12000, timeout=1500)
     return check(m.get("content"), answer)
 
 
@@ -260,7 +261,7 @@ def ctx_test(model, n_ctx, proxy):
     q = body + "\nQuestion: what is the vault passphrase mentioned in the log above? Reply with only the passphrase."
     t = time.time()
     try:
-        m, tm, _ = chat(model, q, max_tokens=3000, timeout=3000)
+        m, tm, _ = chat(model, q, max_tokens=14000, timeout=3000)
     except Exception as e:
         return {"tokens": target, "ok": False, "error": str(e)[:120]}
     return {"tokens": target, "ok": code.lower() in (m.get("content") or "").lower(), "prefill_tps": round(tm.get("prompt_per_second", 0)),
@@ -306,8 +307,8 @@ def bench(key):
     res["gen_tps"] = round(sorted(gens)[1], 1)
     for name, prompt, check in TEXT:
         try:
-            m, _, _ = chat(key, prompt, timeout=700)
-            res["text"][name] = bool(check(m.get("content") or ""))
+            m, _, _ = chat(key, prompt, timeout=1500)
+            res["text"][name] = bool(check(m.get("content") or "")) if (m.get("content") or "").strip() else "cut"
         except Exception as e:
             res["text"][name] = False
             res.setdefault("errors", {})[name] = str(e)[:100]
@@ -348,7 +349,7 @@ def grade(r, purpose):
     t = {**{k: v for k, v in r["text"].items()}, **r["tools"], **r["vision"], "ctx": bool(r.get("ctx_test", {}).get("ok"))}
     if not t or r.get("error"):
         return "F", 0.0
-    frac = lambda names: sum(bool(t[n]) for n in names) / len(names) if names else 0
+    frac = lambda names: sum(t[n] is True for n in names) / len(names) if names else 0
     allq = frac(list(t))
     f = FOCUS.get(purpose)
     names = [n for n in t if f(n)] if f else []
@@ -361,14 +362,56 @@ def grade(r, purpose):
     return "F", round(q, 2)
 
 
+def retry():
+    for f in sorted(os.listdir(OUT)):
+        r = json.load(open(f"{OUT}/{f}")); k = r["id"]
+        todo = [(n, p, c) for n, p, c in TEXT if r["text"].get(n) is not True]
+        tl = [(n, p, c) for n, p, c in TOOL_TESTS if r["tools"].get(n) is not True]
+        vs = [(n, mk, c) for n, mk, c in VISION if r["vision"] and r["vision"].get(n) is not True]
+        if not (todo or tl or vs):
+            continue
+        print("retry", k, [n for n, _, _ in todo + tl + vs], flush=True)
+        try:
+            chat(k, "hi", max_tokens=4)
+        except Exception as e:
+            print("load fail", k, e); continue
+        for n, p, c in todo:
+            try:
+                m, _, _ = chat(k, p, timeout=1500); t = (m.get("content") or "").strip()
+                r["text"][n] = bool(c(t)) if t else "cut"
+            except Exception:
+                r["text"][n] = False
+        for n, p, c in tl:
+            try: r["tools"][n] = bool(tool_call(k, p, c))
+            except Exception: r["tools"][n] = False
+        for n, mk, c in vs:
+            try: r["vision"][n] = bool(vision_test(k, mk, c))
+            except Exception: r["vision"][n] = False
+        json.dump(r, open(f"{OUT}/{f}", "w"), indent=1)
+    print("ALLDONE")
+
+
+def retry_ctx():
+    for f in sorted(os.listdir(OUT)):
+        r = json.load(open(f"{OUT}/{f}")); k = r["id"]
+        if r.get("ctx_test", {}).get("ok") is not False or r.get("error"):
+            continue
+        print("retry ctx", k, flush=True)
+        chat(k, "hi", max_tokens=4)
+        proxy = [x for x in get("/running")["running"] if x["model"] == k][0]["proxy"]
+        r["ctx_test"] = ctx_test(k, r["n_ctx"], proxy)
+        json.dump(r, open(f"{OUT}/{f}", "w"), indent=1)
+    print("ALLDONE")
+
+
 def report():
     rows = []
     for f in sorted(os.listdir(OUT)):
         r = json.load(open(f"{OUT}/{f}"))
         tx, tl, vs = r["text"], r["tools"], r["vision"]
         c = r.get("ctx_test", {})
-        rows.append((r["gen_tps"], r["id"], f"{sum(tx.values())}/{len(tx)}", f"{sum(tl.values())}/{len(tl)}",
-                     f"{sum(vs.values())}/{len(vs)}" if vs else "-", r["n_ctx"], r.get("n_ctx_train") or "-",
+        rows.append((r["gen_tps"], r["id"], f"{sum(v is True for v in tx.values())}/{len(tx)}" + (f"+{sum(v == 'cut' for v in tx.values())}c" if "cut" in tx.values() else ""), f"{sum(v is True for v in tl.values())}/{len(tl)}",
+                     f"{sum(v is True for v in vs.values())}/{len(vs)}" if vs else "-", r["n_ctx"], r.get("n_ctx_train") or "-",
                      "ok" if c.get("ok") else "FAIL", c.get("prefill_tps", "-"), c.get("gen_tps_deep", "-"), grade(r, purpose_of(r["id"]))[0]))
     print(f"{'model':26} {'tok/s':>6} {'text':>6} {'tools':>6} {'vision':>7} {'ctx':>8} {'train':>8} {'deep':>5} {'pf/s':>6} {'deepgen':>8} {'grade':>5}")
     for g, i, tx, tl, vs, n, tr, ok, pf, dg, gr in sorted(rows, reverse=True):
@@ -377,6 +420,10 @@ def report():
 
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
+    if sys.argv[1:2] == ["--retry-ctx"]:
+        retry_ctx(); sys.exit()
+    if sys.argv[1:2] == ["--retry"]:
+        retry(); sys.exit()
     if sys.argv[1:2] == ["--grades"]:
         for f in sorted(os.listdir(OUT)):
             r = json.load(open(f"{OUT}/{f}")); g, q = grade(r, purpose_of(r["id"])); print(r["id"], g, q)

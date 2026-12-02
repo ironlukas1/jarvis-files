@@ -1,0 +1,31 @@
+healthCheckTimeout: 300
+logLevel: info
+
+macros:
+  llama: /home/ocino/llama.cpp-sub/build/bin/llama-server
+  dir: /mnt/models2/subagents
+  common: >-
+    -ngl 99 --jinja -fa on -ctk q8_0 -ctv q8_0 -c 32768 --parallel 1 -t 6 --host 127.0.0.1
+
+models:
+  "hauhau-gemma-e4b":
+    name: "HauhauCS Gemma-4-E4B Q4_K_M (subagent research)"
+    cmd: >-
+      ${llama} -m ${dir}/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf ${common} --port ${PORT}
+    ttl: 600
+    env:
+      - "GGML_CUDA_DISABLE_GRAPHS=1"
+
+  "mellum-mtp":
+    name: "Mellum2.1 12B-A2.5B Thinking MTP Q4_K_M (subagent coder)"
+    cmd: >-
+      ${llama} -m ${dir}/Mellum2.1-12B-A2.5B-Thinking-MTP-Q4_K_M.gguf ${common} --spec-type draft-mtp --port ${PORT}
+    ttl: 600
+    env:
+      - "GGML_CUDA_DISABLE_GRAPHS=1"
+
+groups:
+  subagents:
+    swap: false
+    exclusive: false
+    members: ["hauhau-gemma-e4b", "mellum-mtp"]

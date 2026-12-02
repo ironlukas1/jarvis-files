@@ -1,0 +1,36 @@
+{
+ "id": "coder-next-80b",
+ "text": {
+  "code_topo": true,
+  "code_eval": false,
+  "code_window": true,
+  "code_csv": true,
+  "math_inclexcl": true,
+  "math_modpow": true,
+  "math_pipes": true,
+  "math_digits": false,
+  "logic_order": true,
+  "json_strict": true,
+  "sk_grammar": true,
+  "sk_translate": true,
+  "recall_3needle": true
+ },
+ "tools": {
+  "tool_weather": true,
+  "tool_shell": true,
+  "tool_search": true
+ },
+ "vision": {},
+ "n_ctx": 65536,
+ "n_ctx_train": 262144,
+ "vram_mib": 23030,
+ "gen_tps": 83.2,
+ "ctx_test": {
+  "tokens": 58382,
+  "ok": true,
+  "prefill_tps": 1237,
+  "gen_tps_deep": 63.7,
+  "secs": 47
+ },
+ "minutes": 3.0
+}

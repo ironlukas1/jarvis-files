@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Copy each model's real context (n_ctx_slot from p620's llama-swap logs) into pi's models.json.
+set -euo pipefail
+PI_DIR="${PI_DIR:-$HOME/.pi/agent}"; REMOTE="${MODEL_REMOTE:-p620}"
+f="$PI_DIR/models.json"; [[ -f "$f" ]] || exit 0
+ctx=$(ssh -o ConnectTimeout=10 "$REMOTE" 'cd ~/.local/state/llama-swap && for l in cand-*.log planner.log qwen3-coder-30b.log turbo.log ocr-vlm.log; do n=$(grep -o "n_ctx_slot = [0-9]*" "$l" | tail -1 | grep -o "[0-9]*$"); [ -n "$n" ] && echo "${l#cand-} $n"; done' | sed 's/\.log / /')
+jq --arg c "$ctx" '($c | split("\n") | map(split(" ")) | map({(.[0]): (.[1]|tonumber)}) | add) as $m
+  | .providers.llamacpp.models |= map(.contextWindow = ($m[.id] // .contextWindow))' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+echo "pi-ctx: updated $(wc -l <<<"$ctx") contexts"

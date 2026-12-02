@@ -41,11 +41,11 @@ It runs from the laptop `cachyT15` and talks to other machines. Full homelab map
 
 - ThinkPad T15, i5-10310U (4C/8T), 15G RAM, CachyOS, kernel 7.2.9-2-cachyos, swayfx 0.6 (sway 1.12) on Wayland, btrfs on one NVMe (`/` and `/home` share it: 237G, 66% used, 80G free). Docs elsewhere that say 84% are stale. Still mention it before anything that writes many GB.
 - Login shell is **fish 4.9**. The agent Bash tool runs **zsh 5.9**: no word splitting on unquoted vars, unmatched globs error. Wrap real logic in `bash -c`.
-- Aliases: `find`=`fd`, `ls`=`eza -al`, `vim`=`nvim`, `r`=`rm -rf` (never use). `command <name>` bypasses them.
+- Aliases: `find`=`fd`, `ls`=`eza -al`, `vim`=`nvim`. `command <name>` bypasses them.
 - Packages: `paru` only. Python 3.14 + `uv`; never `pip install --user`. Node: v24 via Vite+ shim in fish, v26 at `/usr/bin/node` for non-fish parents; prefer `pnpm`. Also bun, deno, go, rustc (all `/usr/sbin`), `docker` at `/usr/local/bin/docker`. `paccache.timer` is enabled, btrfs scrub timer is not; no `swayidle` (no auto-lock).
 - Dotfiles: **roost**. Edit `~/.roost/lunix/<app>/`, not the `~/.config` symlink. `~/.roost` has no git remote (last commit 2026-06-11). `~/.claude/` is not roost-managed.
 - sudo has no tty: use `SUDO_ASKPASS` (zenity).
 - Sway: `,` and `;` split commands even inside `exec`; single-quote them. `swaymsg -t get_config` does not prove a binding parses.
-- Claude Code hooks in `~/.claude/hooks/`: `bash-guard.sh` (blocks `rm -rf`/`r`, warns when disk >= 85% before heavy installs/builds), `sway-check.sh` (runs `sway -C` after sway config edits).
+- Claude Code hooks in `~/.claude/hooks/`: `bash-guard.sh` (blocks `rm -rf`, warns when disk >= 85% before heavy installs/builds), `sway-check.sh` (runs `sway -C` after sway config edits).
 - Home Assistant MCP: `https://ha.misaligned.dev/api/mcp`, bearer token from env `HA_TOKEN` (the LAN IP is not reachable from here).
 - This file is `~/Projects/jarvis/AGENTS.md`; `~/AGENTS.md` is a symlink to it. The same section is appended on max in `/home/admin/homelab/AGENTS.md`.

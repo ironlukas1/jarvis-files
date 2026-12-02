@@ -1,0 +1,36 @@
+{
+ "id": "spark-x26-4b",
+ "text": {
+  "code_topo": true,
+  "code_eval": "cut",
+  "code_window": "cut",
+  "code_csv": "cut",
+  "math_inclexcl": true,
+  "math_modpow": true,
+  "math_pipes": true,
+  "math_digits": true,
+  "logic_order": true,
+  "json_strict": true,
+  "sk_grammar": "cut",
+  "sk_translate": true,
+  "recall_3needle": true
+ },
+ "tools": {
+  "tool_weather": true,
+  "tool_shell": true,
+  "tool_search": true
+ },
+ "vision": {},
+ "n_ctx": 859392,
+ "n_ctx_train": 1048576,
+ "vram_mib": 23160,
+ "gen_tps": 170.9,
+ "ctx_test": {
+  "tokens": 199400,
+  "ok": true,
+  "prefill_tps": 2945,
+  "gen_tps_deep": 61.6,
+  "secs": 68
+ },
+ "minutes": 3.8
+}

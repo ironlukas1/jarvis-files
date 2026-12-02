@@ -1,0 +1,42 @@
+{
+ "id": "gemma26-heretic",
+ "text": {
+  "code_topo": true,
+  "code_eval": true,
+  "code_window": true,
+  "code_csv": true,
+  "math_inclexcl": true,
+  "math_modpow": true,
+  "math_pipes": true,
+  "math_digits": true,
+  "logic_order": true,
+  "json_strict": true,
+  "sk_grammar": true,
+  "sk_translate": true,
+  "recall_3needle": true
+ },
+ "tools": {
+  "tool_weather": true,
+  "tool_shell": true,
+  "tool_search": false
+ },
+ "vision": {
+  "v_ocr": true,
+  "v_count": true,
+  "v_chart": true,
+  "v_grid": true,
+  "v_table": true
+ },
+ "n_ctx": 262144,
+ "n_ctx_train": 262144,
+ "vram_mib": 21824,
+ "gen_tps": 129.1,
+ "ctx_test": {
+  "tokens": 199400,
+  "ok": true,
+  "prefill_tps": 1820,
+  "gen_tps_deep": 48.8,
+  "secs": 170
+ },
+ "minutes": 8.1
+}

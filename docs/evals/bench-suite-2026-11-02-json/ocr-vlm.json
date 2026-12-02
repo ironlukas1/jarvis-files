@@ -1,0 +1,42 @@
+{
+ "id": "ocr-vlm",
+ "text": {
+  "code_topo": true,
+  "code_eval": false,
+  "code_window": true,
+  "code_csv": true,
+  "math_inclexcl": true,
+  "math_modpow": true,
+  "math_pipes": true,
+  "math_digits": true,
+  "logic_order": true,
+  "json_strict": true,
+  "sk_grammar": true,
+  "sk_translate": true,
+  "recall_3needle": true
+ },
+ "tools": {
+  "tool_weather": true,
+  "tool_shell": true,
+  "tool_search": true
+ },
+ "vision": {
+  "v_ocr": true,
+  "v_count": true,
+  "v_chart": true,
+  "v_grid": true,
+  "v_table": true
+ },
+ "n_ctx": 225024,
+ "n_ctx_train": 262144,
+ "vram_mib": 22990,
+ "gen_tps": 43.0,
+ "ctx_test": {
+  "tokens": 199400,
+  "ok": true,
+  "prefill_tps": 713,
+  "gen_tps_deep": 19.3,
+  "secs": 277
+ },
+ "minutes": 8.1
+}

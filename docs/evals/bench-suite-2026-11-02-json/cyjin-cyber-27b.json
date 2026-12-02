@@ -1,0 +1,36 @@
+{
+ "id": "cyjin-cyber-27b",
+ "text": {
+  "code_topo": true,
+  "code_eval": false,
+  "code_window": true,
+  "code_csv": false,
+  "math_inclexcl": true,
+  "math_modpow": true,
+  "math_pipes": true,
+  "math_digits": true,
+  "logic_order": true,
+  "json_strict": true,
+  "sk_grammar": true,
+  "sk_translate": true,
+  "recall_3needle": true
+ },
+ "tools": {
+  "tool_weather": true,
+  "tool_shell": true,
+  "tool_search": true
+ },
+ "vision": {},
+ "n_ctx": 125440,
+ "n_ctx_train": 262144,
+ "vram_mib": 20932,
+ "gen_tps": 73.1,
+ "ctx_test": {
+  "tokens": 112296,
+  "ok": true,
+  "prefill_tps": 905,
+  "gen_tps_deep": 57.5,
+  "secs": 124
+ },
+ "minutes": 5.1
+}

@@ -1,0 +1,42 @@
+{
+ "id": "nemotron-bolt-74b",
+ "text": {
+  "code_topo": true,
+  "code_eval": "cut",
+  "code_window": true,
+  "code_csv": true,
+  "math_inclexcl": true,
+  "math_modpow": true,
+  "math_pipes": true,
+  "math_digits": true,
+  "logic_order": true,
+  "json_strict": true,
+  "sk_grammar": false,
+  "sk_translate": true,
+  "recall_3needle": true
+ },
+ "tools": {
+  "tool_weather": true,
+  "tool_shell": true,
+  "tool_search": true
+ },
+ "vision": {
+  "v_ocr": true,
+  "v_count": true,
+  "v_chart": true,
+  "v_grid": true,
+  "v_table": true
+ },
+ "n_ctx": 70400,
+ "n_ctx_train": 262144,
+ "vram_mib": 23102,
+ "gen_tps": 80.5,
+ "ctx_test": {
+  "tokens": 62760,
+  "ok": true,
+  "prefill_tps": 1657,
+  "gen_tps_deep": 63.1,
+  "secs": 40
+ },
+ "minutes": 7.1
+}
