@@ -3,6 +3,7 @@
 # Brings each model up with `model <key> -y`, runs a fixed prompt 3x,
 # reports the median generation speed. Writes docs/evals/benchmark-<date>.{md,json}.
 set -uo pipefail
+export LC_NUMERIC=C
 
 ENDPOINT="${BENCH_ENDPOINT:-http://localhost:8000}"
 REMOTE="${MODEL_REMOTE:-p620}"
@@ -12,7 +13,7 @@ MAXTOK="${BENCH_MAXTOK:-256}"
 PROMPT="${BENCH_PROMPT:-List the eight planets of the Solar System in order from the Sun. For each, give one sentence on what makes it distinctive. Then add a two-sentence closing note on why the order matters.}"
 
 KEYS=("$@")
-[[ ${#KEYS[@]} -eq 0 ]] && KEYS=(q38-q2 q38-27b)
+[[ ${#KEYS[@]} -eq 0 ]] && KEYS=(cyber-tiel-35b qwen38-27b-gsq-iq3xxs)
 
 C_OFF=$'\e[0m'; C_B=$'\e[1m'; C_G=$'\e[32m'; C_Y=$'\e[33m'; C_R=$'\e[31m'; C_DIM=$'\e[2m'
 [[ -t 1 ]] || { C_OFF=; C_B=; C_G=; C_Y=; C_R=; C_DIM=; }
@@ -23,7 +24,8 @@ command -v jq   >/dev/null || die "jq required"
 command -v curl >/dev/null || die "curl required"
 
 DATE=$(date +%Y-%m-%d)
-OUT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/docs/evals"
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+OUT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)/docs/evals"
 mkdir -p "$OUT_DIR"
 MD="$OUT_DIR/benchmark-$DATE.md"
 JSON="$OUT_DIR/benchmark-$DATE.json"
@@ -35,6 +37,26 @@ jarvis_vram_mb() { jremote "nvidia-smi --query-gpu=memory.used --format=csv,nohe
 median() { printf '%s\n' "$@" | sort -n | awk '{a[NR]=$1} END{m=(NR%2)? a[(NR+1)/2] : (a[NR/2]+a[NR/2+1])/2; printf "%.1f", m}'; }
 r1() { awk -v x="$1" 'BEGIN{printf "%.1f", x}'; }
 
+model_meta() { # model_meta <key> -> "name\tquant"
+  local k="$1" src="$SCRIPT_DIR/model" row=""
+  [[ -f "$src" ]] || src="$(command -v "$MODEL_BIN" 2>/dev/null || true)"
+  if [[ -n "$src" && -f "$src" ]]; then
+    row=$(awk -F'"' -v k="$k" '
+      /^[[:space:]]*MODELS=\(/ { in_models=1; next }
+      in_models && /^[[:space:]]*\)/ { exit }
+      in_models && /^[[:space:]]*"/ {
+        split($2, f, "|")
+        if (f[1] == k) { printf "%s\t%s\n", f[2], f[3]; exit }
+      }
+    ' "$src")
+  fi
+  if [[ -n "$row" ]]; then
+    printf '%s\n' "$row"
+  else
+    printf '%s\t-\n' "$k"
+  fi
+}
+
 wait_healthy() { # wait_healthy <seconds>
   local t=$1
   for ((i=0; i<t; i++)); do
@@ -45,10 +67,10 @@ wait_healthy() { # wait_healthy <seconds>
   return 1
 }
 
-one_run() { # one_run  -> "wall_s gen_toks prompt_toks predicted_tps prompt_tps"
-  local body resp wall t0 t1
-  body=$(jq -n --arg p "$PROMPT" --argjson n "$MAXTOK" \
-    '{model:"bench", messages:[{role:"user",content:$p}], temperature:0, max_tokens:$n, stream:false, timings_per_token:true}')
+one_run() { # one_run <model_id> -> "wall_s gen_toks prompt_toks predicted_tps prompt_tps"
+  local m="${1:-$key}" body resp wall t0 t1
+  body=$(jq -n --arg m "$m" --arg p "$PROMPT" --argjson n "$MAXTOK" \
+    '{model:$m, messages:[{role:"user",content:$p}], temperature:0, max_tokens:$n, stream:false, timings_per_token:true}')
   t0=$(date +%s.%N)
   resp=$(curl -sf -m 600 "$ENDPOINT/v1/chat/completions" -H 'content-type: application/json' -d "$body") || { echo "ERR"; return 1; }
   t1=$(date +%s.%N)
@@ -85,11 +107,11 @@ for key in "${KEYS[@]}"; do
   ld1=$(date +%s.%N)
   load_s=$(awk -v a="$ld0" -v b="$ld1" 'BEGIN{printf "%.0f", b-a}')
 
-  one_run >/dev/null 2>&1   # warmup
+  one_run "$key" >/dev/null 2>&1   # warmup
 
   gen_list=(); prm_list=(); wall_list=()
   for ((r=1; r<=RUNS; r++)); do
-    read -r wall gt pt ptps prtps <<<"$(one_run)"
+    read -r wall gt pt ptps prtps <<<"$(one_run "$key")"
     [[ "$wall" == "ERR" || -z "${ptps:-}" ]] && { printf '%s %-8s run %d errored%s\n' "$C_Y" "$key" "$r" "$C_OFF"; continue; }
     gen_list+=("$ptps"); prm_list+=("$prtps"); wall_list+=("$wall")
     printf '%s   %-8s run %d: %s gen/s, %s prompt/s  (%ss wall, %s tok)%s\n' \
@@ -100,8 +122,9 @@ for key in "${KEYS[@]}"; do
   gen_med=$(median "${gen_list[@]}")
   prm_med=$(median "${prm_list[@]}")
   ram=$(jarvis_ram_mb); vram=$(jarvis_vram_mb)
-  IFS=$'\t' read -r name quant _ _ < <("$MODEL_BIN" info "$key" 2>/dev/null)
+  IFS=$'\t' read -r name quant < <(model_meta "$key")
   [[ -z "${name:-}" ]] && name="$key"
+  [[ -z "${quant:-}" ]] && quant="-"
 
   printf '%s%-8s %-20s %-11s %6s %9s %s%9s%s %7s %7s\n' \
     "" "$key" "$name" "${quant:--}" "$load_s" "$prm_med" "$C_G" "$gen_med" "$C_OFF" "$ram" "$vram"

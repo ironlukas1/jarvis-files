@@ -7,13 +7,22 @@ HTML, and serves it on 0.0.0.0:8777. Stdlib only, no deps.
   jarvismon-web [port]      default 8777
 """
 import html
+import os
 import re
+import shutil
+import socket
 import subprocess
 import sys
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8777
-JARVISMON = "/home/ocino/.local/bin/jarvismon"
+JARVISMON = (
+    os.environ.get("JARVISMON_BIN")
+    or shutil.which("jarvismon")
+    or os.path.expanduser("~/.local/bin/jarvismon")
+)
 
 SGR = re.compile(r"\033\[([0-9;]*)m")
 COLORS = {
@@ -51,26 +60,27 @@ def ansi_to_html(text):
 
 
 FRAME_CACHE = {"t": 0.0, "html": ""}
+FRAME_LOCK = threading.Lock()
 FRAME_TTL = 0.5
 
 
 def frame():
-    import time
-    now = time.time()
-    if now - FRAME_CACHE["t"] < FRAME_TTL and FRAME_CACHE["html"]:
-        return FRAME_CACHE["html"]
-    try:
-        p = subprocess.run([JARVISMON, "-1"], capture_output=True,
-                           text=True, timeout=20)
-        out = ansi_to_html(p.stdout or p.stderr)
-    except Exception as e:
-        return html.escape("jarvismon failed: %r" % (e,))
-    FRAME_CACHE["t"] = now
-    FRAME_CACHE["html"] = out
-    return out
+    with FRAME_LOCK:
+        now = time.time()
+        if now - FRAME_CACHE["t"] < FRAME_TTL and FRAME_CACHE["html"]:
+            return FRAME_CACHE["html"]
+        try:
+            p = subprocess.run([JARVISMON, "-1"], capture_output=True,
+                               text=True, timeout=20)
+            out = ansi_to_html(p.stdout or p.stderr)
+        except Exception as e:
+            return html.escape("jarvismon failed: %r" % (e,))
+        FRAME_CACHE["t"] = time.time()
+        FRAME_CACHE["html"] = out
+        return out
 
 
-PAGE = """<!doctype html>
+PAGE_TEMPLATE = """<!doctype html>
 <html lang="sk"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>jarvismon</title>
@@ -88,7 +98,7 @@ PAGE = """<!doctype html>
 </style></head><body>
 <header>
   <h1>jarvismon</h1>
-  <span id="meta">192.168.100.59</span>
+  <span id="meta">__HOST__</span>
   <label><input type="checkbox" id="live" checked> live</label>
   <label>refresh
     <select id="iv">
@@ -119,8 +129,11 @@ async function tick() {
 }
 function schedule() {
   if (timer) clearInterval(timer);
-  timer = setInterval(() => { if (live.checked) tick(); }, Number(iv.value));
+  timer = setInterval(() => { if (live.checked && !document.hidden) tick(); }, Number(iv.value));
 }
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && live.checked) tick();
+});
 iv.addEventListener('change', () => {
   try { localStorage.setItem('jarvismon-iv', iv.value); } catch (e) {}
   schedule();
@@ -131,6 +144,15 @@ schedule();
 </script>
 </body></html>
 """
+
+
+def render_page(host=None):
+    if host is None:
+        host = socket.gethostname()
+    return PAGE_TEMPLATE.replace("__HOST__", html.escape(host))
+
+
+PAGE = render_page()
 
 
 class Handler(BaseHTTPRequestHandler):

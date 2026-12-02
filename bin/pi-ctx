@@ -3,7 +3,26 @@
 set -euo pipefail
 PI_DIR="${PI_DIR:-$HOME/.pi/agent}"; REMOTE="${MODEL_REMOTE:-p620}"
 f="$PI_DIR/models.json"; [[ -f "$f" ]] || exit 0
-ctx=$(ssh -o ConnectTimeout=10 "$REMOTE" 'cd ~/.local/state/llama-swap && for l in cand-*.log planner.log qwen3-coder-30b.log turbo.log ocr-vlm.log; do n=$(grep -o "n_ctx_slot = [0-9]*" "$l" | tail -1 | grep -o "[0-9]*$"); [ -n "$n" ] && echo "${l#cand-} $n"; done' | sed 's/\.log / /')
-jq --arg c "$ctx" '($c | split("\n") | map(split(" ")) | map({(.[0]): (.[1]|tonumber)}) | add) as $m
-  | .providers.llamacpp.models |= map(.contextWindow = ($m[.id] // .contextWindow))' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
-echo "pi-ctx: updated $(wc -l <<<"$ctx") contexts"
+ctx=$(ssh -o ConnectTimeout=10 "$REMOTE" '
+  dir="$HOME/.local/state/llama-swap"
+  [ -d "$dir" ] || exit 0
+  for l in "$dir"/*.log; do
+    [ -f "$l" ] || continue
+    n=$(grep -o "n_ctx_slot = [0-9]*" "$l" 2>/dev/null | tail -1 | grep -o "[0-9]*$")
+    if [ -n "$n" ]; then
+      id=$(basename "$l" .log)
+      id=${id#cand-}
+      printf "%s %s\n" "$id" "$n"
+    fi
+  done
+  true
+')
+if [[ -z "$ctx" ]]; then
+  echo "pi-ctx: no contexts found"
+  exit 0
+fi
+jq --arg c "$ctx" '
+  ($c | split("\n") | map(select(length > 0) | split(" ")) | map({(.[0]): (.[1]|tonumber)}) | add // {}) as $m
+  | .providers.llamacpp.models |= map(.contextWindow = ($m[.id] // .contextWindow))
+' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+echo "pi-ctx: updated $(grep -c . <<<"$ctx") contexts"

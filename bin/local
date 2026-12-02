@@ -14,6 +14,9 @@ LOG="$HOME/logs/local-llm.log"
 BIN="llama-server"
 OC_DIR="${OC_DIR:-$HOME/.config/opencode}"
 PI_DIR="${PI_DIR:-$HOME/.pi/agent}"
+REPO_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+KB_MCP_DIR="${KB_MCP_DIR:-$REPO_DIR/Projects/kb-mcp}"
+[[ -d "$KB_MCP_DIR" ]] || KB_MCP_DIR="/home/lunix/server/Projects/kb-mcp"
 
 # -t 4, not 8. Measured on cachyT15 2026-09-20: 4 threads 18.4 tok/s, 8 threads
 # 13.3. The hyperthreads lose 28% even though a raw bandwidth benchmark prefers
@@ -40,7 +43,8 @@ register_opencode() {
   local f="$OC_DIR/opencode.json" tmp
   [[ -f "$f" ]] || echo '{"$schema":"https://opencode.ai/config.json"}' >"$f"
   tmp=$(mktemp)
-  jq --arg url "http://127.0.0.1:$PORT/v1" --arg id "$ALIAS" --arg label "$LABEL" --arg home "$HOME" \
+  jq --arg url "http://127.0.0.1:$PORT/v1" --arg id "$ALIAS" --arg label "$LABEL" \
+     --arg home "$HOME" --arg kbmcp "$KB_MCP_DIR" \
      --arg pname "laptop-local (llama.cpp :$PORT)" '
       .["$schema"] //= "https://opencode.ai/config.json"
     | .provider.local.npm = "@ai-sdk/openai-compatible"
@@ -48,7 +52,7 @@ register_opencode() {
     | .provider.local.options = { baseURL: $url, apiKey: "local" }
     | del(.provider.local.models.lfm2)
     | .mcp["obsidian-kb"] //= { type: "local", enabled: true,
-        command: ["uv", "--directory", ($home + "/kb-mcp"), "run", "kb-mcp"],
+        command: ["uv", "--directory", $kbmcp, "run", "kb-mcp"],
         environment: { VAULT_PATH: ($home + "/ObsidianVault") } }
     | .provider.local.models[$id] = { name: $label }
   ' "$f" >"$tmp" && cat "$tmp" >"$f" \
@@ -100,9 +104,9 @@ register_omp() {
   ' "$f" || printf '  %somp          models.yml update failed%s\n' "$C_Y" "$C_OFF"
   f="$d/mcp.json"; [[ -f "$f" ]] || echo '{}' >"$f"
   local tmp; tmp=$(mktemp)
-  jq --arg home "$HOME" '
+  jq --arg home "$HOME" --arg kbmcp "$KB_MCP_DIR" '
     .mcpServers["obsidian-kb"] //= { type: "stdio", command: "uv",
-      args: ["--directory", ($home + "/kb-mcp"), "run", "kb-mcp"],
+      args: ["--directory", $kbmcp, "run", "kb-mcp"],
       env: { VAULT_PATH: ($home + "/ObsidianVault") } }
   ' "$f" >"$tmp" && cat "$tmp" >"$f" \
     || printf '  %somp          mcp.json update failed%s\n' "$C_Y" "$C_OFF"

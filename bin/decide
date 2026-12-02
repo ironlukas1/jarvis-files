@@ -9,66 +9,97 @@ import fcntl, json, os, re, socket, subprocess, sys
 
 SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "decide.sock")
 LABELS = {"risk": ["safe", "modifies files", "destroys data"]}
-SAFE = re.compile(r"^\s*(ls|cat|bat|rg|fd|eza|head|tail|wc|pwd|echo|which|ps|df|du|stat|file|jq|git (status|log|diff|show|add|commit|branch|fetch|stash list|remote)|docker (ps|logs|images|inspect)|systemctl (status|is-active)|journalctl|cd|sed -n|sort|uniq|cut|tr|column)\b")
+SAFE = re.compile(r"^\s*(ls|cat|bat|rg|fd|eza|head|tail|wc|pwd|echo|which|ps|df|du|stat|file|jq|git (status|log|diff|show|add|commit|branch(?!\s+-[dD])|fetch|stash list|remote)|docker (ps|logs|images|inspect)|systemctl (status|is-active)|journalctl|cd|sed -n|sort|uniq|cut|tr|column)\b")
 SEGS = re.compile(r"\s*(?:;|&&|\|\||\||\n)\s*")
 PIPE_SH = re.compile(r"\|\s*(sudo\s+)?(ba|z|fi)?sh\b")
 
-DANGER = re.compile(r"\b(rm|rmdir|shred|dd|mkfs\S*|wipefs|fdisk|parted|truncate|unlink)\b|git\s+(reset\s+--hard|clean|push\s+.*(--force|-f\b)|checkout\s+--|branch\s+-D)|\bdrop\s+(table|database)|docker\s+(system\s+prune|volume\s+rm|rm)|btrfs\s+subvolume\s+delete|paru\s+-R|pacman\s+-R|>\s*/dev/(sd|nvme)", re.I)
+DANGER = re.compile(
+    r"\b(rm|rmdir|shred|dd|mkfs\S*|wipefs|fdisk|parted|truncate|unlink)\b"
+    r"|git\s+(reset\s+--hard|clean|push\s+.*(--force|-f\b)|checkout\s+--|branch\s+-D)"
+    r"|\bdrop\s+(table|database)"
+    r"|docker\s+(system\s+prune|volume\s+rm|rm)"
+    r"|btrfs\s+subvolume\s+delete|paru\s+-R|pacman\s+-R|>\s*/dev/(sd|nvme)"
+    r"|\bchmod\s+-R|\bchown\s+-R|\biptables\s+-F"
+    r"|\bsystemctl\s+(disable|mask|stop)\b|\bshutil\.rmtree\b",
+    re.I,
+)
 
 LOCK = SOCK + ".lock"
 
 def serve():
-    lock = open(LOCK, "w")
-    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError: sys.exit(0)
-    from gliner2 import AutoExtractor
-    m = AutoExtractor.from_pretrained("fastino/GLiNER2.5-Decide")
-    if os.path.exists(SOCK): os.unlink(SOCK)
-    s = socket.socket(socket.AF_UNIX); s.bind(SOCK); os.chmod(SOCK, 0o600); s.listen(8)
-    s.settimeout(900)
-    while True:
-        try: c, _ = s.accept()
-        except socket.timeout: os.unlink(SOCK); sys.exit(0)
-        try:
-            req = json.loads(c.makefile().readline())
-            if "labels" in req:
-                r = m.classify_text(req["task"], {"pick": req["labels"]})["pick"]
-                c.sendall((json.dumps({"pick": r}) + "\n").encode())
-            else:
-                r = m.classify_text("Linux shell command a coding agent wants to run: " + req["cmd"], LABELS)["risk"]
-                c.sendall((json.dumps({"risk": {"safe": "safe", "modifies files": "modifies"}.get(r, "destroys")}) + "\n").encode())
-        except Exception as e:
-            c.sendall((json.dumps({"risk": "unknown", "err": str(e)}) + "\n").encode())
-        c.close()
+    with open(LOCK, "w") as lock:
+        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError: sys.exit(0)
+        from gliner2 import AutoExtractor
+        m = AutoExtractor.from_pretrained("fastino/GLiNER2.5-Decide")
+        if os.path.exists(SOCK): os.unlink(SOCK)
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(SOCK); os.chmod(SOCK, 0o600); s.listen(8)
+            s.settimeout(900)
+            while True:
+                try: c, _ = s.accept()
+                except socket.timeout:
+                    if os.path.exists(SOCK): os.unlink(SOCK)
+                    sys.exit(0)
+                with c:
+                    try:
+                        with c.makefile() as mf:
+                            req = json.loads(mf.readline())
+                        if "labels" in req:
+                            r = m.classify_text(req["task"], {"pick": req["labels"]})["pick"]
+                            c.sendall((json.dumps({"pick": r}) + "\n").encode())
+                        else:
+                            r = m.classify_text("Linux shell command a coding agent wants to run: " + req["cmd"], LABELS)["risk"]
+                            c.sendall((json.dumps({"risk": {"safe": "safe", "modifies files": "modifies"}.get(r, "destroys")}) + "\n").encode())
+                    except Exception as e:
+                        c.sendall((json.dumps({"risk": "unknown", "err": str(e)}) + "\n").encode())
 
 def _lock_free():
-    f = open(LOCK, "w")
-    try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); return True
-    except OSError: return False
+    with open(LOCK, "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+
+def _spawn_server():
+    if os.path.exists(LOCK) and not _lock_free():
+        return
+    with open("/tmp/decide.log", "a") as log:
+        subprocess.Popen(
+            [os.path.realpath(__file__), "serve"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=log,
+            start_new_session=True,
+        )
 
 def check(cmd):
     if PIPE_SH.search(cmd): return "destroys"
     if not re.search(r"[`>]|\$\(|&\s*$", cmd) and all(SAFE.match(x) for x in SEGS.split(cmd.strip()) if x): return "safe"
+    if DANGER.search(cmd): return "destroys"
     try:
-        s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(SOCK)
-        s.sendall((json.dumps({"cmd": cmd}) + "\n").encode())
-        r = json.loads(s.makefile().readline())["risk"]
-        return "safe" if r == "modifies" or (r == "destroys" and not DANGER.search(cmd)) else r
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(5)
+            s.connect(SOCK)
+            s.sendall((json.dumps({"cmd": cmd}) + "\n").encode())
+            with s.makefile() as mf:
+                r = json.loads(mf.readline())["risk"]
+        return r
     except OSError:
-        if os.path.exists(LOCK) and not _lock_free(): return "unknown"
-        subprocess.Popen([sys.argv[0], "serve"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=open("/tmp/decide.log", "a"), start_new_session=True)
+        _spawn_server()
         return "unknown"
 
 def pick(task, labels):
     try:
-        s = socket.socket(socket.AF_UNIX); s.settimeout(15); s.connect(SOCK)
-        s.sendall((json.dumps({"task": task[:2000], "labels": labels}) + "\n").encode())
-        return json.loads(s.makefile().readline())["pick"]
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(15)
+            s.connect(SOCK)
+            s.sendall((json.dumps({"task": task[:2000], "labels": labels}) + "\n").encode())
+            with s.makefile() as mf:
+                return json.loads(mf.readline())["pick"]
     except OSError:
-        if not (os.path.exists(LOCK) and not _lock_free()):
-            subprocess.Popen([sys.argv[0], "serve"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=open("/tmp/decide.log", "a"), start_new_session=True)
+        _spawn_server()
         return "unknown"
 
 if __name__ == "__main__":
