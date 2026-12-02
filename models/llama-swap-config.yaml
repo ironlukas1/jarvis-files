@@ -1,27 +1,17 @@
-# Jarvis local AI pipeline — llama-swap runtime.
-# Runs on RTX 3090 24GB which also drives the desktop (Hyprland): the GPU is shared,
-# so only one model is resident at a time. The routing.router.settings.groups.default
-# group enforces that (swap: true = one model, exclusive: true = everything else unloads).
+# Jarvis local AI pipeline — llama-swap runtime on p620 (RTX 3090 24 GB).
+# Exclusive swapping: one model is resident at a time; idle models unload after 30 min (globalTTL: 1800).
+# No aliases — every client uses the exact model id below.
 #
-# Address layout:
-#   llama-swap :8000  (the only thing opencode/pi/scripts need to know)
-#     planner/27B    -> upstream :8081
-#     coder/30B-MoE  -> upstream :8082
-#     ocr-vlm/27B    -> upstream :8083
-#
-# Model roles (asked for when the model id / alias appears in a request):
-#   planner      deep reasoning, spec + review authority (the "thinker")
-#   critic       same weights as planner, but medium reasoning (verify, do not build)
-#   coder        Qwen3-Coder-30B-A3B, cheap+fast execution, some thinking
-#   ocr-vlm      Qwen3.8-27B + mmproj vision projector for image/layout OCR
-#   ocr-review   same weights as planner, minimal reasoning (reparse OCR garble)
-#   q38-27b-q5   legacy id -> planner weights (keeps old scripts/probe working)
-#   turbo        DavidAU TURBO tune, MTP self-speculation, the fast reasoner
-#
-# Retuned 2026-09-20 for the RTX 3090 24 GB (the -ncmoe values were sized for the
-# 16 GB card): q38-q2 42 -> 30, q38-iq3x 42 -> 32. Both were leaving ~11 GB of the
-# card unused. One step further OOMs in each case. Numbers and method in
-# docs/evals/benchmark-2026-09-20-all.md.
+# Kept catalogue (pruned 2026-12-02):
+#   cyber-tiel-35b          S  154 t/s  coding / cyber / vision MoE (170k ctx)
+#   spark-x26-4b            S  171 t/s  tiny ultra-long-context research (859k ctx)
+#   gemma26-heretic         S  129 t/s  Gemma-4 MoE diverse arch + vision (262k ctx)
+#   hauhau-gemma-e4b        S  126 t/s  tiny fast vision utility (131k ctx)
+#   qwen38-27b-gsq-iq3xxs   S   71 t/s  general 27B + vision / online-firma OCR (213k ctx)
+#   swift15-heretic         S   67 t/s  uncensored daily-driver 27B + vision (176k ctx)
+#   swift15-pi              S   67 t/s  swift15-heretic + pi coding-agent LoRA (262k ctx)
+#   flash-next-abl-iq2xs    A   31 t/s  heavyweight RAM-spill MoE + vision (131k ctx)
+#   comfyui                     unlisted image generation (Qwen-Image-2.1 on :8188)
 
 healthCheckTimeout: 3000
 globalTTL: 1800
@@ -31,18 +21,10 @@ store:
   path: /home/ocino/.local/state/llama-swap/activity.sqlite
 
 macros:
-  llama: /home/ocino/llama.cpp/build-3090/bin/llama-server
-  models: /home/ocino/models-27b
-  coder: /mnt/models2/coder
+  llama: /home/ocino/llama.cpp-b12557/build-3090/bin/llama-server
   state: /home/ocino/.local/state/llama-swap
-  # shared baseline: full GPU offload, q8_0 KV, no cuda graphs (proven unstable here).
-  #
-  # -ngl is pinned and -c is deliberately NOT set anywhere: --fit only adjusts
-  # arguments the config leaves unset, so this combination makes it pick the largest
-  # context that still keeps every layer on the GPU, per model, automatically. Setting
-  # both (as this config used to) made --fit abort and did nothing at all. Models with
-  # an MTP draft head override --fit-target, because their draft context is allocated
-  # after --fit has finished measuring.
+  # Full GPU offload, q8_0 KV, no cuda graphs (unstable on this host).
+  # -ngl is pinned and -c is omitted so --fit picks the max full-GPU context automatically.
   common: >-
     -ngl 99
     --jinja
@@ -54,113 +36,132 @@ macros:
     --host 127.0.0.1
 
 models:
-  "qwen3-coder-30b":
-    name: "Qwen3-Coder-30B-A3B (executor)"
-    description: "MoE 30B/3B active coding model. Executes specs, no deep thinking unless asked."
+  "cyber-tiel-35b":
+    name: "Cyber-Tiel-Coder 35B-A3B IQ4_XS (MTP + vision)"
+    description: "Fastest S-grade coding/cyber MoE with vision (~154 tok/s, ~170k context)."
     cmd: >-
-      ${llama}
-      -m ${coder}/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf
-      ${common}
-      --reasoning off
-      --log-file ${state}/qwen3-coder-30b.log
-      --log-timestamps
-      --port 8082
-    proxy: http://127.0.0.1:8082
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    aliases:
-      - eco
-      - coder
-      - qwen3-coder-30b:fast
-    capabilities:
-      in: [text]
-      out: [text]
-      tools: true
-      context: 99584
-    filters:
-      setParamsByID:
-        coder:
-          reasoning_effort: medium
-          max_tokens: 16384
-        "qwen3-coder-30b:fast":
-          reasoning_effort: none
-          max_tokens: 16384
-
-  # Efficiency profile on the coder weights — one model for a whole agent session, so
-  # nothing swaps mid-task (each swap costs ~11 s of load plus a full re-prefill).
-  # Sampling is the Qwen3-Coder-30B-A3B card's (temp 0.7, top_p 0.8, top_k 20,
-  # repetition 1.05), pinned by the filter so a client cannot drift it. Plain
-  # attention (qwen3moe), so --cache-reuse works here; it does not on the hybrid
-  # qwen35 27Bs. The 64k agent context cap lives in opencode (limit.context), not in
-  # -c: --fit still gives the server the full context.
-  "ocr-vlm":
-    name: "Qwen3.8-27B VLM (OCR specialist)"
-    description: "27B IQ4 + mmproj vision projector for scans, layout and table OCR."
-    cmd: >-
-      ${llama}
-      -m ${models}/Qwen3.8-27B-UD-IQ4_XS.gguf
-      -mm ${models}/mmproj-F16.gguf
-      ${common}
-      --reasoning off
-      --log-file ${state}/ocr-vlm.log
-      --log-timestamps
-      --port 8083
-    proxy: http://127.0.0.1:8083
+      ${llama} -m /mnt/models3/new/cyber-tiel/Cyber-Tiel-Coder-35B-A3B-MTP-UD-IQ4_XS.gguf
+      ${common} --fit-target 2600 --spec-type draft-mtp
+      --mmproj /mnt/models3/new/cyber-tiel/mmproj-BF16.gguf
+      --log-file ${state}/cand-cyber-tiel-35b.log --log-timestamps --port 8320
+    proxy: http://127.0.0.1:8320
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
     ttl: 1800
     capabilities:
       in: [text, image]
       out: [text]
-      context: 225536
+      tools: true
+      context: 169984
     filters:
-      setParamsByID:
-        "ocr-vlm:fast":
-          temperature: 0.0
+      setParams:
+        temperature: 0.6
+        top_p: 0.95
+        top_k: 20
 
-  "q35-122b":
-    name: "Qwen3.5-122B-A10B UD-Q3_K_XL"
-    description: "MoE 122B/10B active, experts partly in RAM. ~23 tok/s, the largest model here."
+  "spark-x26-4b":
+    name: "Spark-X2.6-4B GSQ-RCO IQ4_XS"
+    description: "Tiny S-grade fast research model (~171 tok/s, ~859k context)."
     cmd: >-
-      ${llama}
-      -m /home/ocino/models-122b/Qwen3.5-122B-A10B-UD-Q3_K_XL-00001-of-00003.gguf
-      --jinja -fa on -ctk q8_0 -ctv q8_0
-      --fit on --fit-target 1024
-      --parallel 1 -t 32 --host 127.0.0.1
-      -c 32768
-      --reasoning-format deepseek
-      --log-file ${state}/q35-122b.log
-      --log-timestamps
-      --port 8094
-    proxy: http://127.0.0.1:8094
+      ${llama} -m /mnt/models3/new/spark/Spark-X2.6-4B-GSQ-RCO-IQ4_XS.gguf
+      ${common}
+      --log-file ${state}/cand-spark-x26-4b.log --log-timestamps --port 8326
+    proxy: http://127.0.0.1:8326
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
     ttl: 1800
-    aliases:
-      - 122b
     capabilities:
       in: [text]
       out: [text]
       tools: true
-      context: 32768
-  "dumb":
-    name: "Gemma3-4B (dumb desk pet)"
-    description: "Tiny model that hallucinates freely. Used by the nemec desktop pet."
+      context: 859392
+    filters:
+      setParams:
+        temperature: 0.6
+        top_p: 0.95
+        top_k: 20
+
+  "gemma26-heretic":
+    name: "Gemma-4 26B-A4B heretic Q4_K_M (vision)"
+    description: "Fast S-grade Gemma-4 MoE with vision (~129 tok/s, 262k context)."
     cmd: >-
-      ${llama}
-      -m /mnt/models2/dumb/gemma3-4b-q4.gguf
-      -ngl 99 --jinja -c 2048 --parallel 1 -t 8 --reasoning off
-      --temp 1.0 --top-p 0.95 --top-k 100 --repeat-penalty 1.15
-      --host 127.0.0.1 --port 8197
-    proxy: http://127.0.0.1:8197
-    ttl: 120
+      ${llama} -m /mnt/models3/new/gemma26-heretic/gemma-4-26B-A4B-it-uncensored-heretic-Q4_K_M.gguf
+      ${common}
+      --mmproj /mnt/models3/new/gemma26-heretic/gemma-4-26B-A4B-it-mmproj-BF16.gguf
+      --log-file ${state}/cand-gemma26-heretic.log --log-timestamps --port 8330
+    proxy: http://127.0.0.1:8330
+    env:
+      - "GGML_CUDA_DISABLE_GRAPHS=1"
+    ttl: 1800
+    capabilities:
+      in: [text, image]
+      out: [text]
+      tools: true
+      context: 262144
+    filters:
+      setParams:
+        temperature: 0.6
+        top_p: 0.95
+        top_k: 20
+
+  "hauhau-gemma-e4b":
+    name: "HauhauCS Gemma-4-E4B Aggressive Q4_K_M (vision)"
+    description: "Compact S-grade Gemma-4 vision model (~126 tok/s, 131k context)."
+    cmd: >-
+      ${llama} -m /mnt/models3/new/hauhau-gemma/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf
+      ${common}
+      --mmproj /mnt/models3/new/hauhau-gemma/mmproj-Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-f16.gguf
+      --log-file ${state}/cand-hauhau-gemma-e4b.log --log-timestamps --port 8325
+    proxy: http://127.0.0.1:8325
+    env:
+      - "GGML_CUDA_DISABLE_GRAPHS=1"
+    ttl: 1800
+    capabilities:
+      in: [text, image]
+      out: [text]
+      tools: true
+      context: 131072
+    filters:
+      setParams:
+        temperature: 0.6
+        top_p: 0.95
+        top_k: 20
+
+  "qwen38-27b-gsq-iq3xxs":
+    name: "Qwen3.8-27B GSQ-RCO IQ3_XXS (MTP + vision)"
+    description: "General S-grade 27B with image input (~71 tok/s, ~213k context). Used by online-firma."
+    cmd: >-
+      ${llama} -m /mnt/models2/candidates/qwen38-27b-gsq-rco/Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf
+      ${common} --fit-target 2600 --spec-type draft-mtp
+      --chat-template-file /home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja
+      --reasoning-effort low --reasoning-budget 2048
+      --mmproj /mnt/models2/candidates/qwen38-27b-gsq-rco/mmproj-Qwen3.8-27B-BF16.gguf
+      --log-file ${state}/cand-qwen38-27b-gsq-iq3xxs.log --log-timestamps --port 8302
+    proxy: http://127.0.0.1:8302
+    env:
+      - "GGML_CUDA_DISABLE_GRAPHS=1"
+    ttl: 1800
+    capabilities:
+      in: [text, image]
+      out: [text]
+      tools: true
+      context: 213504
+    filters:
+      setParams:
+        temperature: 0.6
+        top_p: 0.95
+        top_k: 20
+        presence_penalty: 1.0
+
   "swift15-heretic":
     name: "Swift-1.5 27B heretic (IQ3_S MTP + vision)"
-    description: "Qwen3.8-27B heretic tune with an MTP draft head and image input. Uncensored, ~73 tok/s, ~176k context."
+    description: "Uncensored Qwen3.8-27B heretic with MTP draft head and vision (~67 tok/s, ~176k context)."
     cmd: >-
-      ${llama} -m /mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-IQ3_S-mtp.gguf ${common} --fit-target 2600 --spec-type draft-mtp --chat-template-file /home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja --reasoning-effort low --mmproj /mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-mmproj-F16.gguf
-      --reasoning-budget 2048
+      ${llama} -m /mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-IQ3_S-mtp.gguf
+      ${common} --fit-target 2600 --spec-type draft-mtp
+      --chat-template-file /home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja
+      --reasoning-effort low --reasoning-budget 2048
+      --mmproj /mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-mmproj-F16.gguf
       --log-file ${state}/cand-swift15-heretic.log --log-timestamps --port 8301
     proxy: http://127.0.0.1:8301
     env:
@@ -180,11 +181,13 @@ models:
 
   "swift15-pi":
     name: "Swift-1.5 27B heretic + pi-adapted LoRA (IQ3_S MTP)"
-    description: "swift15-heretic (GSQ-RCO IQ3_S, MTP) with the harness-hub pi coding-agent LoRA a 2048-token thinking cap and 4-bit KV cache. Text only. Added 2026-11-19."
+    description: "swift15-heretic with the pi coding-agent LoRA, 2048-token thinking cap and 4-bit KV cache (text only, 262k context)."
     cmd: >-
-      ${llama} -m /mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-IQ3_S-mtp.gguf ${common} --fit-target 2600 --spec-type draft-mtp --chat-template-file /home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja --reasoning-effort low
+      ${llama} -m /mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-IQ3_S-mtp.gguf
+      ${common} --fit-target 2600 --spec-type draft-mtp
+      --chat-template-file /home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja
+      --reasoning-effort low --reasoning-budget 2048
       --lora /mnt/models2/candidates/pi-adapted/Qwen3.8-27B-pi-lora-F16.gguf
-      --reasoning-budget 2048
       --spec-draft-n-max 4 --cache-reuse 256 -ctk q4_0 -ctv q4_0
       --log-file ${state}/cand-swift15-pi.log --log-timestamps --port 8339
     proxy: http://127.0.0.1:8339
@@ -200,35 +203,17 @@ models:
       setParams:
         temperature: 0.8
         top_p: 1.0
-  "qwen38-27b-gsq-iq3xxs":
-    name: "Qwen3.8-27B GSQ-RCO IQ3_XXS (MTP + vision)"
-    description: "General 27B with image input, ~70 tok/s, ~213k context."
-    cmd: >-
-      ${llama} -m /mnt/models2/candidates/qwen38-27b-gsq-rco/Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf ${common} --fit-target 2600 --spec-type draft-mtp --chat-template-file /home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja --reasoning-effort low --mmproj /mnt/models2/candidates/qwen38-27b-gsq-rco/mmproj-Qwen3.8-27B-BF16.gguf
-      --reasoning-budget 2048
-      --log-file ${state}/cand-qwen38-27b-gsq-iq3xxs.log --log-timestamps --port 8302
-    proxy: http://127.0.0.1:8302
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text, image]
-      out: [text]
-      tools: true
-      context: 213504
-    filters:
-      setParams:
-        temperature: 0.6
-        top_p: 0.95
-        top_k: 20
-        presence_penalty: 1.0
 
   "flash-next-abl-iq2xs":
     name: "Qwen3.8-Flash-Next abliterated IQ2_XS (vision)"
-    description: "Abliterated twin of flash-next-gsq-iq2xs, ~33 tok/s, context pinned at 16k."
+    description: "Heavyweight RAM-spill abliterated MoE with vision (~31 tok/s, 131k context)."
     cmd: >-
-      ${llama} -m /mnt/models2/candidates/flash-next-abliterated/IQ2_XS/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ2_XS-00001-of-00002.gguf --jinja -fa on -ctk q8_0 -ctv q8_0 --fit on --fit-target 1024 -c 131072 --parallel 1 -t 24 --host 127.0.0.1 --mmproj /mnt/models2/candidates/flash-next-abliterated/mmproj-Qwen3.8-Flash-Next-BF16.gguf
-      --temp 0.7 --top-p 0.95 --top-k 20 --presence-penalty 1.0 --repeat-penalty 1.05 --log-file ${state}/cand-flash-next-abl-iq2xs.log --log-timestamps --port 8306
+      ${llama} -m /mnt/models2/candidates/flash-next-abliterated/IQ2_XS/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ2_XS-00001-of-00002.gguf
+      --jinja -fa on -ctk q8_0 -ctv q8_0 --fit on --fit-target 1024 -c 131072
+      --parallel 1 -t 24 --host 127.0.0.1
+      --mmproj /mnt/models2/candidates/flash-next-abliterated/mmproj-Qwen3.8-Flash-Next-BF16.gguf
+      --temp 0.7 --top-p 0.95 --top-k 20 --presence-penalty 1.0 --repeat-penalty 1.05
+      --log-file ${state}/cand-flash-next-abl-iq2xs.log --log-timestamps --port 8306
     proxy: http://127.0.0.1:8306
     env:
       - "GGML_CUDA_DISABLE_GRAPHS=1"
@@ -238,333 +223,6 @@ models:
       out: [text]
       tools: true
       context: 131072
-
-  "ornith-122b-q3km":
-    name: "Ornith-1.5 122B Q3_K_M"
-    description: "122B MoE converted from safetensors, ~39 tok/s, context pinned at 16k."
-    cmd: >-
-      ${llama} -m /mnt/models3/ornith-1.5-122b/ornith-1.5-122b-Q3_K_M.gguf --jinja -fa on -ctk q8_0 -ctv q8_0 --fit on --fit-target 1024 -c 32768 --mmproj /mnt/models3/ornith-1.5-122b/mmproj-ornith-BF16.gguf --parallel 1 -t 32 --host 127.0.0.1 
-      --log-file ${state}/cand-ornith-122b-q3km.log --log-timestamps --port 8308
-    proxy: http://127.0.0.1:8308
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text, image]
-      out: [text]
-      tools: true
-      context: 16384
-
-  "flash-next-q5":
-    name: "Qwen3.8-Flash-Next UD-Q5_K_XL"
-    description: "148 GB MoE, experts split GPU/RAM by --fit, ~29 tok/s gen, ~27 prompt (8-channel RAM, 2026-10-30)."
-    cmd: >-
-      ${llama} -m /home/ocino/models-fast/UD-Q5_K_XL/Qwen3.8-Flash-Next-UD-Q5_K_XL-00001-of-00006.gguf --jinja -fa on -ctk q8_0 -ctv q8_0 --fit on --fit-target 1024 -c 32768 --parallel 1 -t 32 --host 127.0.0.1
-      --log-file ${state}/flash-next-q5.log --log-timestamps --port 8095
-    proxy: http://127.0.0.1:8095
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text]
-      out: [text]
-      tools: true
-      context: 32768
-
-  "raon-mini":
-    name: "Raon-1-mini-preview Q4_K_M (thinking)"
-    description: "KRAFTON thinking model, ~89 tok/s, 65k context. Needs the llama.cpp branch in /mnt/models3/llama.cpp-raon."
-    cmd: >-
-      /mnt/models3/llama.cpp-raon/build/bin/llama-server -m /mnt/models2/candidates/raon-1-mini-gguf/raon-1-mini-preview-Q4_K_M.gguf -ngl 99 -fa on -ctk q8_0 -ctv q8_0 --jinja --ctx-size 65536 --parallel 1 -t 24
-      --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 --repeat-penalty 1.0 --presence-penalty 1.5
-      --reasoning on --chat-template-kwargs '{"enable_thinking": true, "truncate_history_thinking": false}'
-      --host 127.0.0.1 --port 8312 --log-file ${state}/cand-raon-mini.log --log-timestamps
-    proxy: http://127.0.0.1:8312
-    ttl: 1800
-    capabilities:
-      in: [text]
-      out: [text]
-      tools: true
-      context: 65536
-  "cyber-tiel-35b":
-    name: "Cyber-Tiel-Coder 35B-A3B IQ4_XS (MTP + vision)"
-    description: "Cyber-Tiel-Coder 35B-A3B IQ4_XS (MTP + vision). Added 2026-11-01."
-    cmd: >-
-      ${llama} -m /mnt/models3/new/cyber-tiel/Cyber-Tiel-Coder-35B-A3B-MTP-UD-IQ4_XS.gguf ${common} --fit-target 2600 --spec-type draft-mtp --mmproj /mnt/models3/new/cyber-tiel/mmproj-BF16.gguf
-      --log-file ${state}/cand-cyber-tiel-35b.log --log-timestamps --port 8320
-    proxy: http://127.0.0.1:8320
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text, image]
-      out: [text]
-      tools: true
-    filters:
-      setParams:
-        temperature: 0.6
-        top_p: 0.95
-        top_k: 20
-
-  "cyjin-cyber-27b":
-    name: "Qwen3.8-27B Uncensored Cyber IQ4_XS (MTP)"
-    description: "Qwen3.8-27B Uncensored Cyber IQ4_XS (MTP). Added 2026-11-01."
-    cmd: >-
-      ${llama} -m /mnt/models3/new/cyjin-cyber/Qwen3.8-27B-Uncensored-Cyber-IQ4_XS-imatrix-fromq8-plus-mtp.gguf ${common} --fit-target 2600 --spec-type draft-mtp --reasoning-effort low
-      --log-file ${state}/cand-cyjin-cyber-27b.log --log-timestamps --port 8322
-    proxy: http://127.0.0.1:8322
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text]
-      out: [text]
-      tools: true
-    filters:
-      setParams:
-        temperature: 0.6
-        top_p: 0.95
-        top_k: 20
-
-  "nemotron-bolt-74b":
-    name: "Nemotron-3.5-Bolt 74B-A9B IQ2_S QAT (vision)"
-    description: "Nemotron-3.5-Bolt 74B-A9B IQ2_S QAT (vision). Added 2026-11-01."
-    cmd: >-
-      /mnt/models3/llama.cpp-new/build/bin/llama-server -m /mnt/models3/new/nemotron-bolt/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB_QAT_IQ2_S.gguf ${common} --mmproj /mnt/models3/new/nemotron-bolt/mmproj-NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf
-      --log-file ${state}/cand-nemotron-bolt-74b.log --log-timestamps --port 8323
-    proxy: http://127.0.0.1:8323
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text, image]
-      out: [text]
-      tools: true
-    filters:
-      setParams:
-        temperature: 0.6
-        top_p: 0.95
-        top_k: 20
-
-  "hauhau-qwen-27b":
-    name: "HauhauCS Qwen3.8 27B Aggressive Q4_K_P (MTP + vision)"
-    description: "HauhauCS Qwen3.8 27B Aggressive Q4_K_P (MTP + vision). Added 2026-11-01."
-    cmd: >-
-      ${llama} -m /mnt/models3/new/hauhau-qwen/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-Q4_K_P.gguf ${common} --fit-target 2400 --spec-type draft-mtp --reasoning-effort low --mmproj /mnt/models3/new/hauhau-qwen/mmproj-Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-BF16.gguf
-      --log-file ${state}/cand-hauhau-qwen-27b.log --log-timestamps --port 8324
-    proxy: http://127.0.0.1:8324
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text, image]
-      out: [text]
-      tools: true
-    filters:
-      setParams:
-        temperature: 0.6
-        top_p: 0.95
-        top_k: 20
-
-  "hauhau-gemma-e4b":
-    name: "HauhauCS Gemma-4-E4B Aggressive Q4_K_M (vision)"
-    description: "HauhauCS Gemma-4-E4B Aggressive Q4_K_M (vision). Added 2026-11-01."
-    cmd: >-
-      /mnt/models3/llama.cpp-new/build/bin/llama-server -m /mnt/models3/new/hauhau-gemma/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf ${common} --mmproj /mnt/models3/new/hauhau-gemma/mmproj-Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-f16.gguf
-      --log-file ${state}/cand-hauhau-gemma-e4b.log --log-timestamps --port 8325
-    proxy: http://127.0.0.1:8325
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text, image]
-      out: [text]
-      tools: true
-    filters:
-      setParams:
-        temperature: 0.6
-        top_p: 0.95
-        top_k: 20
-
-  "spark-x26-4b":
-    name: "Spark-X2.6-4B GSQ-RCO IQ4_XS"
-    description: "Spark-X2.6-4B GSQ-RCO IQ4_XS. Added 2026-11-01."
-    cmd: >-
-      /mnt/models3/llama.cpp-new/build/bin/llama-server -m /mnt/models3/new/spark/Spark-X2.6-4B-GSQ-RCO-IQ4_XS.gguf ${common}
-      --log-file ${state}/cand-spark-x26-4b.log --log-timestamps --port 8326
-    proxy: http://127.0.0.1:8326
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text]
-      out: [text]
-      tools: true
-    filters:
-      setParams:
-        temperature: 0.6
-        top_p: 0.95
-        top_k: 20
-
-  "flint-q3":
-    name: "Flint 40B-A2.5B UD-Q3_K_XL"
-    description: "Flint 40B-A2.5B UD-Q3_K_XL. Added 2026-11-01."
-    cmd: >-
-      /mnt/models3/llama.cpp-new/build/bin/llama-server -m /mnt/models3/new/flint-unsloth/flint-UD-Q3_K_XL.gguf ${common}
-      --log-file ${state}/cand-flint-q3.log --log-timestamps --port 8327
-    proxy: http://127.0.0.1:8327
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text]
-      out: [text]
-      tools: true
-    filters:
-      setParams:
-        temperature: 0.6
-        top_p: 0.95
-        top_k: 20
-
-  "flint-abl":
-    name: "Flint 40B-A2.5B abliterated IQ4_XS"
-    description: "Flint 40B-A2.5B abliterated IQ4_XS. Added 2026-11-01."
-    cmd: >-
-      /mnt/models3/llama.cpp-new/build/bin/llama-server -m /mnt/models3/new/flint-abl/Flint-40B-A2.5B-abliterated-IQ4_XS.gguf ${common}
-      --log-file ${state}/cand-flint-abl.log --log-timestamps --port 8328
-    proxy: http://127.0.0.1:8328
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text]
-      out: [text]
-      tools: true
-    filters:
-      setParams:
-        temperature: 0.6
-        top_p: 0.95
-        top_k: 20
-
-  "gemma26-heretic":
-    name: "Gemma-4 26B-A4B heretic Q4_K_M (vision)"
-    description: "Gemma-4 26B-A4B heretic Q4_K_M (vision). Added 2026-11-01."
-    cmd: >-
-      /mnt/models3/llama.cpp-new/build/bin/llama-server -m /mnt/models3/new/gemma26-heretic/gemma-4-26B-A4B-it-uncensored-heretic-Q4_K_M.gguf ${common} --mmproj /mnt/models3/new/gemma26-heretic/gemma-4-26B-A4B-it-mmproj-BF16.gguf
-      --log-file ${state}/cand-gemma26-heretic.log --log-timestamps --port 8330
-    proxy: http://127.0.0.1:8330
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text, image]
-      out: [text]
-      tools: true
-    filters:
-      setParams:
-        temperature: 0.6
-        top_p: 0.95
-        top_k: 20
-
-  "orca-27b":
-    name: "OrcaSAQ-2 Cyber 27B Uncensored"
-    description: "OrcaSAQ-2 Cyber 27B Uncensored. Added 2026-11-01."
-    cmd: >-
-      ${llama} -m /mnt/models3/new/orca/OrcaSAQ-2-27B-Uncensored.gguf ${common} --reasoning-effort low
-      --log-file ${state}/cand-orca-27b.log --log-timestamps --port 8333
-    proxy: http://127.0.0.1:8333
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text]
-      out: [text]
-      tools: true
-    filters:
-      setParams:
-        temperature: 0.6
-        top_p: 0.95
-        top_k: 20
-
-  "muse-heretic-30b":
-    name: "Muse-Glimmer 30B Uncensored Heretic UD-Q4_K_XL (vision)"
-    description: "Muse-Glimmer 30B Uncensored Heretic UD-Q4_K_XL (vision). Added 2026-11-01."
-    cmd: >-
-      /mnt/models3/llama.cpp-new/build/bin/llama-server -m /mnt/models3/new/muse-heretic/Muse-Glimmer-30B-Uncensored-Heretic-UD-Q4_K_XL.gguf ${common} --mmproj /mnt/models3/new/muse-heretic/mmproj-Q8_0.gguf
-      --log-file ${state}/cand-muse-heretic-30b.log --log-timestamps --port 8335
-    proxy: http://127.0.0.1:8335
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text, image]
-      out: [text]
-      tools: true
-    filters:
-      setParams:
-        temperature: 0.6
-        top_p: 0.95
-        top_k: 20
-
-  "coder-next-80b":
-    name: "Qwen3-Coder-Next 80B-A3B UD-IQ3_XXS"
-    description: "Qwen3-Coder-Next 80B-A3B UD-IQ3_XXS. Added 2026-11-01."
-    cmd: >-
-      /mnt/models3/llama.cpp-new/build/bin/llama-server -m /mnt/models3/new/coder-next/Qwen3-Coder-Next-UD-IQ3_XXS.gguf --jinja -fa on -ctk q8_0 -ctv q8_0 --fit on --fit-target 1024 -c 65536 --parallel 1 -t 24 --host 127.0.0.1
-      --log-file ${state}/cand-coder-next-80b.log --log-timestamps --port 8336
-    proxy: http://127.0.0.1:8336
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text]
-      out: [text]
-      tools: true
-    filters:
-      setParams:
-        temperature: 0.6
-        top_p: 0.95
-        top_k: 20
-
-  "mellum-mtp":
-    name: "Mellum2.1 12B-A2.5B Thinking MTP Q4_K_M"
-    description: "Mellum2.1 12B-A2.5B Thinking MTP Q4_K_M. Added 2026-11-01."
-    cmd: >-
-      /mnt/models3/llama.cpp-new/build/bin/llama-server -m /mnt/models3/new/mellum-mtp/Mellum2.1-12B-A2.5B-Thinking-MTP-Q4_K_M.gguf ${common} --fit-target 2400 --spec-type draft-mtp
-      --log-file ${state}/cand-mellum-mtp.log --log-timestamps --port 8337
-    proxy: http://127.0.0.1:8337
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text]
-      out: [text]
-      tools: true
-    filters:
-      setParams:
-        temperature: 0.6
-        top_p: 0.95
-        top_k: 20
-
-  "mellum-abl":
-    name: "Mellum2.1 12B-A2.5B Thinking Abliterated Q4_K_M"
-    description: "Mellum2.1 12B-A2.5B Thinking Abliterated Q4_K_M. Added 2026-11-01."
-    cmd: >-
-      /mnt/models3/llama.cpp-new/build/bin/llama-server -m /mnt/models3/new/mellum-abl/Mellum2.1-12B-A2.5B-Thinking-Abliterated-Q4_K_M.gguf ${common}
-      --log-file ${state}/cand-mellum-abl.log --log-timestamps --port 8338
-    proxy: http://127.0.0.1:8338
-    env:
-      - "GGML_CUDA_DISABLE_GRAPHS=1"
-    ttl: 1800
-    capabilities:
-      in: [text]
-      out: [text]
-      tools: true
-    filters:
-      setParams:
-        temperature: 0.6
-        top_p: 0.95
-        top_k: 20
 
   "comfyui":
     name: "ComfyUI (Qwen-Image-2.1 Q4_K_M)"

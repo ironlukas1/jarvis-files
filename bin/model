@@ -25,84 +25,20 @@ rexec() { # rexec [args...]  — script on stdin, args as $1..$n
   else $SSH "$REMOTE" bash -s -- "$@"; fi
 }
 
-# All local models are llama.cpp GGUFs on the P620 (/mnt/models2, /mnt/models3, ~/models-27b),
-# served on :8000. One serves at a time. Since 2026-10-28 the catalogue also holds models
-# that do NOT fit the 3090's 24 GB (flash-next-*, ornith-122b-q3km, deepseek-v41-flash-iq1m):
-# they spill into RAM or stream from NVMe with their context pinned at 16k, and are
-# llama-swap-only rows (no start_direct fallback). raon-mini and deepseek-v41-flash-iq1m run
-# on their own llama.cpp builds (/mnt/models3/llama.cpp-raon, llama.cpp-new). Measurements:
-# docs/evals/overnight-2026-10-28.md.
-#
-# The keys below mirror llama-swap's catalogue — that is the only list that can actually
-# be served (q35-122b, dumb, comfyui and the aliases are served but not listed).
-# Removed 2026-10-28: swift, gsq-rco, heretic, huihui, eco (alias of qwen3-coder-30b),
-# q38-27b-q5 (alias of planner), the Flash-Next Q4/Q5/Q6 ladder, sage, nanbeige, flint.
-#
+# All local models are llama.cpp GGUFs on p620 (/mnt/models2, /mnt/models3), served by
+# llama-swap on :8000 (one model resident at a time, 30 min idle TTL, no aliases).
 # Adding a model? Read docs/model-rules.md first: wire it into llama-swap, measure
-# it with bin/bench-model, then add the row. The tok/s field takes a number, not prose.
+# it with bin/bench-model, then add the row. Ordered fastest first.
 #
-# Ordered fastest first. Speeds and contexts are measured (docs/evals/), generation
-# tok/s at temperature 0.6.
-#
-# ctx is not a setting any more. llama-swap leaves -c unset and pins -ngl, so
-# llama.cpp's --fit picks the largest context that still keeps every layer on the
-# GPU; the numbers here are what it chose. Re-measure after changing quant, -ncmoe
-# or the card. turbo is the one exception, pinned to 65536: --fit cannot see the
-# MTP draft context, and turbo's 19.7 GiB of weights leave only ~3.3 GB for it.
-#
-# What the columns cannot say:
-#   gsq-rco / heretic / turbo  MTP self-speculation — that is why they beat the
-#                              plain 27B quants despite being the same size class
-#   ocr-vlm                    needs the mmproj file; 8k ctx only
-#   flash-next-* / ornith      experts spill to RAM, so speed swings with page cache and
-#                              prefill is slow (~20-25 tok/s): long prompts are painful
-#   deepseek-v41-flash-iq1m    ~2 tok/s, streamed from NVMe: a demo, not a daily driver
-#
-# llama-swap also serves every ":fast" alias (same model, thinking off). They need no
-# row here: they are not different models.
-# Thinking levels were picked by eval, not taste: lowest level that still answers
-# multi-step questions correctly, because the priority here is speed.
-# The 52 tok/s figure needs --spec-type draft-mtp, which only the llama-swap entry
-# passes; a start_direct fallback runs the same file at ~34 tok/s.
-#
-# Since 2026-09-20 :8000 is llama-swap, a router that holds the whole catalogue and
-# loads a model on demand (exclusive group = everything else unloads). When it is up
-# this script does not start anything: it warms the id and points the clients at it.
-# The llama.service / start_direct paths below are the fallback for a box without it.
-#
-# rec: key | name | quant | size | n-cpu-moe | tok/s | path/id | ctx | ngl (blank = 99/full) | reasoning (blank = template default; on/off/auto -> --reasoning, else -> --reasoning-effort) | chat-template file (blank = GGUF built-in) | for  (field 12 unused)
-#
-# "for" says why you would pick this one: "uncensored" when the tune is built that
-# way, otherwise the job it is good at. Uncensored comes from the tune's own card
-# (abliterated / heretic / uncensored in its name), NOT from a behaviour test —
-# every model here, stock Qwen included, answered both refusal probes we tried.
-# All dense qwen35 archs here have 65 blocks. The card is an RTX 3090 24 GB, so ~20 GB
-# of weights is the safe full-GPU ceiling (proven by turbo at Q5_K_M); the older -ngl
-# values below were sized for the 16 GB card this box used to have.
-#
-# eco and q38-27b-q5 are llama-swap aliases now (same weights as qwen3-coder-30b and planner), so
-# scripts that still say "eco" keep resolving — but eco's old Qwen-card sampling flags are gone with its entry.
+# rec: key | name | quant | size | n-cpu-moe | tok/s | path/id | ctx | ngl | reasoning | chat-template | purpose | vision(y/n) | grade
 MODELS=(
-  "mellum-mtp|Mellum2.1 12B MTP|Q4_K_M MTP|8.4 GiB|0|175|/mnt/models3/new/mellum-mtp/Mellum2.1-12B-A2.5B-Thinking-MTP-Q4_K_M.gguf|131072|99|||coding|n|A"
-  "cyber-tiel-35b|Cyber-Tiel-Coder 35B-A3B|IQ4_XS MTP|16.9 GiB|0|173|/mnt/models3/new/cyber-tiel/Cyber-Tiel-Coder-35B-A3B-MTP-UD-IQ4_XS.gguf|169984|99|||cyber|y|S"
-  "spark-x26-4b|Spark-X2.6 4B|IQ4_XS|2.4 GiB|0|172|/mnt/models3/new/spark/Spark-X2.6-4B-GSQ-RCO-IQ4_XS.gguf|859392|99|||research|n|S"
-  "mellum-abl|Mellum2.1 12B abliterated|Q4_K_M|7.5 GiB|0|170|/mnt/models3/new/mellum-abl/Mellum2.1-12B-A2.5B-Thinking-Abliterated-Q4_K_M.gguf|131072|99|||coding|n|A"
-  "qwen3-coder-30b|Qwen3 Coder 30B|Q4_K_M|17.3 GiB|0|162|/mnt/models2/coder/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf|99328|99|off||coding|n|A"
-  "gemma26-heretic|Gemma-4 26B-A4B heretic|Q4_K_M|15.6 GiB|0|128|/mnt/models3/new/gemma26-heretic/gemma-4-26B-A4B-it-uncensored-heretic-Q4_K_M.gguf|262144|99|||uncensored|y|S"
+  "spark-x26-4b|Spark-X2.6 4B|IQ4_XS|2.4 GiB|0|171|/mnt/models3/new/spark/Spark-X2.6-4B-GSQ-RCO-IQ4_XS.gguf|859392|99|||research|n|S"
+  "cyber-tiel-35b|Cyber-Tiel-Coder 35B-A3B|IQ4_XS MTP|16.9 GiB|0|154|/mnt/models3/new/cyber-tiel/Cyber-Tiel-Coder-35B-A3B-MTP-UD-IQ4_XS.gguf|169984|99|||coding|y|S"
+  "gemma26-heretic|Gemma-4 26B-A4B heretic|Q4_K_M|15.6 GiB|0|129|/mnt/models3/new/gemma26-heretic/gemma-4-26B-A4B-it-uncensored-heretic-Q4_K_M.gguf|262144|99|||uncensored|y|S"
   "hauhau-gemma-e4b|HauhauCS Gemma-4 E4B|Q4_K_M|5.0 GiB|0|126|/mnt/models3/new/hauhau-gemma/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf|131072|99|||research|y|S"
-  "flint-abl|Flint 40B-A2.5B abliterated|IQ4_XS|19.9 GiB|0|121|/mnt/models3/new/flint-abl/Flint-40B-A2.5B-abliterated-IQ4_XS.gguf|146688|99|||agent|n|S"
-  "flint-q3|Flint 40B-A2.5B|UD-Q3_K_XL|17.2 GiB|0|111|/mnt/models3/new/flint-unsloth/flint-UD-Q3_K_XL.gguf|262144|99|||agent|n|A"
-  "raon-mini|Raon-1-mini|Q4_K_M|18.3 GiB|0|89|/mnt/models2/candidates/raon-1-mini-gguf/raon-1-mini-preview-Q4_K_M.gguf|65536|99|on||thinking|n|A"
-  "coder-next-80b|Qwen3-Coder-Next 80B-A3B|UD-IQ3_XXS|26.5 GiB|0|81|/mnt/models3/new/coder-next/Qwen3-Coder-Next-UD-IQ3_XXS.gguf|65536|99|||coding|n|A"
-  "nemotron-bolt-74b|Nemotron-3.5-Bolt 74B-A9B|IQ2_S QAT|20.5 GiB|0|80|/mnt/models3/new/nemotron-bolt/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB_QAT_IQ2_S.gguf|70400|99|||general|y|A"
-  "cyjin-cyber-27b|Qwen3.8 27B Cyber|IQ4_XS MTP|15.4 GiB|0|76|/mnt/models3/new/cyjin-cyber/Qwen3.8-27B-Uncensored-Cyber-IQ4_XS-imatrix-fromq8-plus-mtp.gguf|125440|99|low||cyber|n|B"
-  "hauhau-qwen-27b|HauhauCS Qwen3.8 27B|Q4_K_P MTP|16.7 GiB|0|68|/mnt/models3/new/hauhau-qwen/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-Q4_K_P.gguf|57856|99|low||uncensored|y|S"
-  "swift15-heretic|Swift-1.5 Qwen3.8 27B Heretic|IQ3_S MTP|11.3 GiB|0|65|/mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-IQ3_S-mtp.gguf|176128|99|low|/home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja|uncensored|y|S"
-  "qwen38-27b-gsq-iq3xxs|Qwen3.8 27B GSQ-RCO|IQ3_XXS MTP|9.7 GiB|0|65|/mnt/models2/candidates/qwen38-27b-gsq-rco/Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf|213504|99|low|/home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja|general|y|S"
-  "muse-heretic-30b|Muse-Glimmer 30B heretic|UD-Q4_K_XL|14.8 GiB|0|45|/mnt/models3/new/muse-heretic/Muse-Glimmer-30B-Uncensored-Heretic-UD-Q4_K_XL.gguf|131072|99|||uncensored|y|A"
-  "orca-27b|OrcaSAQ-2 Cyber 27B|GGUF|14.6 GiB|0|44|/mnt/models3/new/orca/OrcaSAQ-2-27B-Uncensored.gguf|228352|99|low||cyber|n|A"
-  "ocr-vlm|Qwen3.8 27B Vision|UD-IQ4_XS|14.2 GiB|0|43|/home/ocino/models-27b/Qwen3.8-27B-UD-IQ4_XS.gguf|225024|99|off||OCR|y|A"
-  "ornith-122b-q3km|Ornith-1.5 122B|Q3_K_M|54 GiB|0|39|/mnt/models3/ornith-1.5-122b/ornith-1.5-122b-Q3_K_M.gguf|32768|99|||knowledge|y|A"
+  "qwen38-27b-gsq-iq3xxs|Qwen3.8 27B GSQ-RCO|IQ3_XXS MTP|9.7 GiB|0|71|/mnt/models2/candidates/qwen38-27b-gsq-rco/Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf|213504|99|low|/home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja|general|y|S"
+  "swift15-heretic|Swift-1.5 Qwen3.8 27B Heretic|IQ3_S MTP|11.3 GiB|0|67|/mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-IQ3_S-mtp.gguf|176128|99|low|/home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja|uncensored|y|S"
+  "swift15-pi|Swift-1.5 27B + pi LoRA|IQ3_S MTP|11.6 GiB|0|63|/mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-IQ3_S-mtp.gguf|262144|99|low|/home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja|pi-coding|n|S"
   "flash-next-abl-iq2xs|Qwen3.8 FN abliterated|IQ2_XS|63 GiB|0|31|/mnt/models2/candidates/flash-next-abliterated/IQ2_XS/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ2_XS-00001-of-00002.gguf|131072|99|||uncensored|y|A"
 )
 
@@ -163,10 +99,7 @@ probe() {
     served=$(grep -o '"id":"[^"]*"' <<<"$json" | head -1 | cut -d'"' -f4)
   fi
   [[ -z "$served" ]] && return 0
-  case "$served" in
-    qwen38|qwen3.8-flash-next)                 ACTIVE=q38-q2 ;;
-    *) if valid_key "$served"; then ACTIVE=$served; else ACTIVE="unknown:$served"; fi ;;
-  esac
+  if valid_key "$served"; then ACTIVE=$served; else ACTIVE="unknown:$served"; fi
 }
 active_label() { # pretty text for $ACTIVE
   case "$ACTIVE" in
@@ -268,19 +201,13 @@ write_opencode_config() { # write_opencode_config <key>
   local f="$OC_DIR/opencode.json"
   [[ -f "$f" ]] || echo '{"$schema":"https://opencode.ai/config.json"}' >"$f"
   local tmp; tmp=$(mktemp)
-  # eco left the catalogue 2026-10-28 (it is an alias of qwen3-coder-30b in llama-swap now);
-  # drop the small_model/prune it used to set so nothing keeps pointing at it.
   jq --argjson m "$models" --arg dm "$defmodel" '
     .["$schema"] //= "https://opencode.ai/config.json"
     | .model = $dm
     | .provider.llamacpp.npm = "@ai-sdk/openai-compatible"
     | .provider.llamacpp.name //= "llama.cpp (p620 tunnel :8000)"
     | .provider.llamacpp.options //= { baseURL:"http://localhost:8000/v1", apiKey:"local" }
-    | .provider.llamacpp.models = ((.provider.llamacpp.models // {}) * $m)
-    | if .small_model == "llamacpp/eco" then
-        del(.small_model) | del(.compaction.prune)
-        | if .compaction == {auto: true} then del(.compaction) else . end
-      else . end
+    | .provider.llamacpp.models = $m
     | del(.provider.openrouter)
   ' "$f" >"$tmp" && mv "$tmp" "$f" \
     && info "  opencode    default -> $defmodel (merged; other providers/agents kept)" \
@@ -315,7 +242,7 @@ start_direct() { # start_direct <gguf> <n-cpu-moe> <alias> <ctx> <ngl> <reasonin
 set -u
 GGUF=$1; MOE=$2; ALIAS=$3; CTX=${4:-32768}; NGL=${5:-99}; REASONING=${6:-}; TPL=${7:-}
 LOG="$HOME/logs/model-$ALIAS.log"; mkdir -p ~/logs
-BIN=~/llama.cpp/build-cuda/bin/llama-server
+BIN=/home/ocino/llama.cpp-b12557/build-3090/bin/llama-server
 [ -x "$BIN" ] || { echo "MISSING: $BIN"; exit 1; }
 [ -f "$GGUF" ] || { echo "MISSING: $GGUF"; exit 1; }
 EXTRA=()
@@ -436,7 +363,7 @@ cmd_stop() {
 }
 
 cmd_logs() {
-  local t='journalctl --user -u llama.service -n 80 -f'
+  local t='journalctl --user -u llama-swap.service -n 80 -f'
   [[ "$IS_LOCAL" == 1 ]] && bash -c "$t" || $SSH -t "$REMOTE" "$t"
 }
 
@@ -495,11 +422,7 @@ activate() { # activate <key>
   stop_serving
   printf '  loading     '
   local out rc=0
-  if [[ "$key" == q38-q2 ]]; then
-    out=$(start_unit) || rc=$?
-  else
-    out=$(start_direct "$path" "$moe" "$key" "$ctx" "$ngl" "$reasoning" "$tpl") || rc=$?
-  fi
+  out=$(start_direct "$path" "$moe" "$key" "$ctx" "$ngl" "$reasoning" "$tpl") || rc=$?
   if [[ $rc -ne 0 ]]; then
     printf '\n%sFailed to start %s %s.%s\n\n%s\n\n' "$C_R" "$name" "$quant" "$C_OFF" "$out"
     info "Logs: model logs"; return 1
