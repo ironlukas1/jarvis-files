@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# local — run the laptop-local LLM. Commands: on, image, lfm, off.
+# local — run the laptop-local LLM. Commands: on, granite, lfm, off.
 set -uo pipefail
 
 # The fallback brain for when the P620 (:8000) is unreachable. Different port on
 # purpose: 8000 and 11434 are the ssh tunnel to the P620, 8777 is jarvismon-web.
 PORT="${LOCAL_PORT:-8081}"
-GGUF="${LOCAL_GGUF:-$HOME/models/granite/granite-4.0-h-tiny-Q4_0.gguf}"
-CTX="${LOCAL_CTX:-16384}"
-ALIAS="${LOCAL_ALIAS:-granite}"
-MMPROJ=""
-LABEL="granite-4.0-h-tiny Q4_0 (cachyT15, ~18 tok/s)"
+GGUF="${LOCAL_GGUF:-$HOME/models/gemma/gemma-4-E2B-it-Q4_0.gguf}"
+CTX="${LOCAL_CTX:-32768}"
+ALIAS="${LOCAL_ALIAS:-gemma}"
+MMPROJ="$HOME/models/gemma/mmproj-gemma-4-E2B-it-Q8_0.gguf"
+LABEL="gemma-4-E2B Q4_0 + vision (cachyT15, ~13 tok/s, 118 pp)"
 LOG="$HOME/logs/local-llm.log"
 SLOT_DIR="${LOCAL_SLOT_DIR:-$HOME/.cache/local-llm-slots}"
 BIN="llama-server"
@@ -27,10 +27,10 @@ KB_MCP_DIR="${KB_MCP_DIR:-$REPO_DIR/Projects/kb-mcp}"
 #   - Use Q4_0 / IQ4_NL quants on CPU so llama.cpp enables AVX2 weight repacking (Q4_0_4_8).
 THREADS="${LOCAL_THREADS:-4}"
 THREADS_BATCH="${LOCAL_THREADS_BATCH:-8}"
-BATCH="${LOCAL_BATCH:-512}"
+BATCH="${LOCAL_BATCH:-2048}"
 UBATCH="${LOCAL_UBATCH:-512}"
 CACHE_RAM="${LOCAL_CACHE_RAM:-2048}"
-EXTRA_ARGS=()
+EXTRA_ARGS=(--temp 0.7 --top-p 0.95 --top-k 64 --min-p 0.05 --dry-multiplier 0.5 --reasoning-budget "${LOCAL_REASONING_BUDGET:-512}")
 
 C_OFF=$'\e[0m'; C_DIM=$'\e[2m'; C_B=$'\e[1m'; C_G=$'\e[32m'; C_Y=$'\e[33m'; C_R=$'\e[31m'
 [[ -t 1 ]] || { C_OFF=; C_DIM=; C_B=; C_G=; C_Y=; C_R=; }
@@ -80,8 +80,8 @@ register_pi() {
     .providers.local = {
       baseUrl: $url, api: "openai-completions", apiKey: "local",
       models: [
-        { id: "granite", name: "granite-4.0-h-tiny Q4_0 (cachyT15, ~18 tok/s)", input: ["text"], contextWindow: 16384 },
         { id: "gemma",   name: "gemma-4-E2B Q4_0 + vision (cachyT15, ~13 tok/s, 118 pp)", input: ["text", "image"], contextWindow: 32768 },
+        { id: "granite", name: "granite-4.0-h-tiny Q4_0 (cachyT15, ~18 tok/s)", input: ["text"], contextWindow: 16384 },
         { id: "lfm3",    name: "LFM3-1.7B Heretic Q4_0 (cachyT15, ~18 tok/s, 1 GB)", input: ["text"], contextWindow: 32768 }
       ]
     }
@@ -106,8 +106,8 @@ register_omp() {
     | .providers.local.apiKey = "local"
     | .providers.local.api = "openai-completions"
     | .providers.local.models = [
-        {"id": "granite", "name": "granite-4.0-h-tiny Q4_0 (laptop)", "input": ["text"], "contextWindow": 16384, "maxTokens": 4096},
-        {"id": "gemma", "name": "gemma-4-E2B Q4_0 vision (laptop)", "input": ["text", "image"], "contextWindow": 32768, "maxTokens": 4096}]
+        {"id": "gemma", "name": "gemma-4-E2B Q4_0 vision (laptop)", "input": ["text", "image"], "contextWindow": 32768, "maxTokens": 4096},
+        {"id": "granite", "name": "granite-4.0-h-tiny Q4_0 (laptop)", "input": ["text"], "contextWindow": 16384, "maxTokens": 4096}]
     | .providers.laptop.baseUrl = strenv(URL)
     | .providers.laptop.apiKey = "local"
     | .providers.laptop.api = "openai-completions"
@@ -125,7 +125,7 @@ register_omp() {
 }
 
 cmd_on() {
-  # One port, one model: switching between "on", "image", and "lfm" restarts the server.
+  # One port, one model: switching between "on", "granite", and "lfm" restarts the server.
   if up; then
     local cur; cur=$(running_alias)
     if [[ -n "$cur" && "$cur" != "$ALIAS" ]]; then
@@ -189,8 +189,8 @@ usage() {
   cat <<EOF
 local — the laptop-local LLM
 
-  local on           granite-4.0-h-tiny Q4_0 (text, coding, tools, ~18 tok/s, 16k ctx) on :$PORT
-  local image        gemma-4-E2B Q4_0 + vision (118 tok/s prefill, ~13 tok/s, 32k ctx) on :$PORT
+  local on           gemma-4-E2B Q4_0 + vision (default, 118 tok/s prefill, ~13 tok/s, 32k ctx) on :$PORT
+  local granite      granite-4.0-h-tiny Q4_0 (non-thinking text/tools, ~18 tok/s, 16k ctx) on :$PORT
   local lfm          LFM3-1.7B Heretic Q4_0 (small uncensored agent, ~18 tok/s, 32k ctx, 1 GB) on :$PORT
   local off          stop whichever is running
 
@@ -198,21 +198,22 @@ local — the laptop-local LLM
 
   now: $state
 
-$(printf '%s' "$C_DIM")Env: LOCAL_PORT LOCAL_GGUF LOCAL_CTX LOCAL_THREADS LOCAL_THREADS_BATCH LOCAL_BATCH LOCAL_UBATCH LOCAL_CACHE_RAM LOCAL_ALIAS
+$(printf '%s' "$C_DIM")Env: LOCAL_PORT LOCAL_GGUF LOCAL_CTX LOCAL_THREADS LOCAL_THREADS_BATCH LOCAL_BATCH LOCAL_UBATCH LOCAL_CACHE_RAM LOCAL_REASONING_BUDGET LOCAL_ALIAS
 Log: $LOG$(printf '%s' "$C_OFF")
 EOF
 }
 
 case "${1:-}" in
   on)              cmd_on ;;
-  image)           GGUF="${LOCAL_GGUF:-$HOME/models/gemma/gemma-4-E2B-it-Q4_0.gguf}"
-                   MMPROJ="$HOME/models/gemma/mmproj-gemma-4-E2B-it-Q8_0.gguf"
-                   ALIAS="${LOCAL_ALIAS:-gemma}"; CTX="${LOCAL_CTX:-32768}"
-                   BATCH="${LOCAL_BATCH:-2048}"; UBATCH="${LOCAL_UBATCH:-512}"
-                   EXTRA_ARGS=(--temp 0.7 --top-p 0.95 --top-k 64 --min-p 0.05 --dry-multiplier 0.5 --reasoning-budget "${LOCAL_REASONING_BUDGET:-512}")
-                   LABEL="gemma-4-E2B Q4_0 + vision (cachyT15, ~13 tok/s, 118 pp)"
+  granite)         GGUF="${LOCAL_GGUF:-$HOME/models/granite/granite-4.0-h-tiny-Q4_0.gguf}"
+                   MMPROJ=""
+                   ALIAS="${LOCAL_ALIAS:-granite}"; CTX="${LOCAL_CTX:-16384}"
+                   BATCH="${LOCAL_BATCH:-512}"; UBATCH="${LOCAL_UBATCH:-512}"
+                   EXTRA_ARGS=()
+                   LABEL="granite-4.0-h-tiny Q4_0 (cachyT15, ~18 tok/s)"
                    cmd_on ;;
   lfm)             GGUF="${LOCAL_GGUF:-$HOME/models/lfm3/LFM3-1.7B-Heretic-Abliterated-Q4_0.gguf}"
+                   MMPROJ=""
                    ALIAS="${LOCAL_ALIAS:-lfm3}"; CTX="${LOCAL_CTX:-32768}"
                    BATCH="${LOCAL_BATCH:-2048}"; UBATCH="${LOCAL_UBATCH:-512}"
                    EXTRA_ARGS=(--temp 0.6 --top-p 0.95 --min-p 0.05 --dry-multiplier 0.5 --reasoning-budget "${LOCAL_REASONING_BUDGET:-512}")
