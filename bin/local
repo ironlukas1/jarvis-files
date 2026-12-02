@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# local — run the laptop-local LLM. Three commands: on, image, off.
+# local — run the laptop-local LLM. Commands: on, image, lfm, off.
 set -uo pipefail
 
 # The fallback brain for when the P620 (:8000) is unreachable. Different port on
@@ -9,8 +9,9 @@ GGUF="${LOCAL_GGUF:-$HOME/models/granite/granite-4.0-h-tiny-Q4_0.gguf}"
 CTX="${LOCAL_CTX:-16384}"
 ALIAS="${LOCAL_ALIAS:-granite}"
 MMPROJ=""
-LABEL="granite-4.0-h-tiny Q4_0 (cachyT15, ~13 tok/s)"
+LABEL="granite-4.0-h-tiny Q4_0 (cachyT15, ~18 tok/s)"
 LOG="$HOME/logs/local-llm.log"
+SLOT_DIR="${LOCAL_SLOT_DIR:-$HOME/.cache/local-llm-slots}"
 BIN="llama-server"
 OC_DIR="${OC_DIR:-$HOME/.config/opencode}"
 PI_DIR="${PI_DIR:-$HOME/.pi/agent}"
@@ -18,12 +19,18 @@ REPO_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 KB_MCP_DIR="${KB_MCP_DIR:-$REPO_DIR/Projects/kb-mcp}"
 [[ -d "$KB_MCP_DIR" ]] || KB_MCP_DIR="/home/lunix/server/Projects/kb-mcp"
 
-# -t 4, not 8. Measured on cachyT15 2026-09-20: 4 threads 18.4 tok/s, 8 threads
-# 13.3. The hyperthreads lose 28% even though a raw bandwidth benchmark prefers
-# them — decode here is compute-bound, not bandwidth-bound. Speculative decoding
-# made it monotonically worse too, so no drafter is wired in.
-# Models re-benched 2026-10-28: granite 10/11 text tests, gemma-4-E2B reads images.
+# Decode (-t 4) vs prompt prefill (-tb 8):
+# Measured on cachyT15 (i5-10310U 4C/8T AVX2):
+#   - Decode loses ~28% on hyperthreads (4 physical cores win).
+#   - Prompt processing gains +11% to +32% on 8 threads (granite pp512: 33.1 -> 43.7 t/s).
+#   - Keep f16 KV cache on CPU (q8_0 KV adds AVX2 dequant overhead and 12 GiB RAM is free).
+#   - Use Q4_0 / IQ4_NL quants on CPU so llama.cpp enables AVX2 weight repacking (Q4_0_4_8).
 THREADS="${LOCAL_THREADS:-4}"
+THREADS_BATCH="${LOCAL_THREADS_BATCH:-8}"
+BATCH="${LOCAL_BATCH:-512}"
+UBATCH="${LOCAL_UBATCH:-512}"
+CACHE_RAM="${LOCAL_CACHE_RAM:-2048}"
+EXTRA_ARGS=()
 
 C_OFF=$'\e[0m'; C_DIM=$'\e[2m'; C_B=$'\e[1m'; C_G=$'\e[32m'; C_Y=$'\e[33m'; C_R=$'\e[31m'
 [[ -t 1 ]] || { C_OFF=; C_DIM=; C_B=; C_G=; C_Y=; C_R=; }
@@ -51,9 +58,9 @@ register_opencode() {
     | .provider.local.name = $pname
     | .provider.local.options = { baseURL: $url, apiKey: "local" }
     | del(.provider.local.models.lfm2)
-    | .mcp["obsidian-kb"] //= { type: "local", enabled: true,
-        command: ["uv", "--directory", $kbmcp, "run", "kb-mcp"],
-        environment: { VAULT_PATH: ($home + "/ObsidianVault") } }
+    | .mcp["obsidian-kb"] = ((.mcp["obsidian-kb"] // { type: "local", enabled: true,
+        environment: { VAULT_PATH: ($home + "/ObsidianVault") } })
+        | .command = ["uv", "--directory", $kbmcp, "run", "kb-mcp"])
     | .provider.local.models[$id] = { name: $label }
   ' "$f" >"$tmp" && cat "$tmp" >"$f" \
     || printf '  %sopencode    registration failed%s\n' "$C_Y" "$C_OFF"
@@ -69,10 +76,14 @@ register_pi() {
   local f="$PI_DIR/models.json" tmp
   [[ -f "$f" ]] || echo '{"providers":{}}' >"$f"
   tmp=$(mktemp)
-  jq --arg url "http://127.0.0.1:$PORT/v1" --arg id "$ALIAS" --arg label "$LABEL" '
+  jq --arg url "http://127.0.0.1:$PORT/v1" '
     .providers.local = {
       baseUrl: $url, api: "openai-completions", apiKey: "local",
-      models: [ { id: $id, name: $label } ]
+      models: [
+        { id: "granite", name: "granite-4.0-h-tiny Q4_0 (cachyT15, ~18 tok/s)", input: ["text"], contextWindow: 16384 },
+        { id: "gemma",   name: "gemma-4-E2B Q4_0 + vision (cachyT15, ~13 tok/s, 118 pp)", input: ["text", "image"], contextWindow: 32768 },
+        { id: "lfm3",    name: "LFM3-1.7B Heretic Q4_0 (cachyT15, ~18 tok/s, 1 GB)", input: ["text"], contextWindow: 32768 }
+      ]
     }
   ' "$f" >"$tmp" && cat "$tmp" >"$f" \
     || printf '  %spi          registration failed%s\n' "$C_Y" "$C_OFF"
@@ -90,31 +101,31 @@ register_omp() {
   command -v yq >/dev/null && command -v jq >/dev/null \
     || { printf '  %somp          yq/jq missing, skipped%s\n' "$C_Y" "$C_OFF"; return 0; }
   local f="$d/models.yml"; [[ -f "$f" ]] || : >"$f"
-  URL="http://127.0.0.1:$PORT/v1" CTX="$CTX" yq -i '
+  URL="http://127.0.0.1:$PORT/v1" yq -i '
     .providers.local.baseUrl = strenv(URL)
     | .providers.local.apiKey = "local"
     | .providers.local.api = "openai-completions"
     | .providers.local.models = [
-        {"id": "granite", "name": "granite-4.0-h-tiny Q4_0 (laptop)", "input": ["text"], "contextWindow": env(CTX), "maxTokens": 4096},
+        {"id": "granite", "name": "granite-4.0-h-tiny Q4_0 (laptop)", "input": ["text"], "contextWindow": 16384, "maxTokens": 4096},
         {"id": "gemma", "name": "gemma-4-E2B Q4_0 vision (laptop)", "input": ["text", "image"], "contextWindow": 32768, "maxTokens": 4096}]
     | .providers.laptop.baseUrl = strenv(URL)
     | .providers.laptop.apiKey = "local"
     | .providers.laptop.api = "openai-completions"
-    | .providers.laptop.models = [{"id": "lfm3", "name": "LFM3-1.7B Uncensored Q4_K_M (laptop)", "input": ["text"], "contextWindow": 32768, "maxTokens": 4096}]
+    | .providers.laptop.models = [{"id": "lfm3", "name": "LFM3-1.7B Heretic Q4_0 (laptop)", "input": ["text"], "contextWindow": 32768, "maxTokens": 4096}]
   ' "$f" || printf '  %somp          models.yml update failed%s\n' "$C_Y" "$C_OFF"
   f="$d/mcp.json"; [[ -f "$f" ]] || echo '{}' >"$f"
   local tmp; tmp=$(mktemp)
   jq --arg home "$HOME" --arg kbmcp "$KB_MCP_DIR" '
-    .mcpServers["obsidian-kb"] //= { type: "stdio", command: "uv",
-      args: ["--directory", $kbmcp, "run", "kb-mcp"],
-      env: { VAULT_PATH: ($home + "/ObsidianVault") } }
+    .mcpServers["obsidian-kb"] = ((.mcpServers["obsidian-kb"] // { type: "stdio", command: "uv",
+      env: { VAULT_PATH: ($home + "/ObsidianVault") } })
+      | .args = ["--directory", $kbmcp, "run", "kb-mcp"])
   ' "$f" >"$tmp" && cat "$tmp" >"$f" \
     || printf '  %somp          mcp.json update failed%s\n' "$C_Y" "$C_OFF"
   rm -f "$tmp"
 }
 
 cmd_on() {
-  # One port, one model: switching between "on" and "image" restarts the server.
+  # One port, one model: switching between "on", "image", and "lfm" restarts the server.
   if up; then
     local cur; cur=$(running_alias)
     if [[ -n "$cur" && "$cur" != "$ALIAS" ]]; then
@@ -125,14 +136,19 @@ cmd_on() {
       return 0
     fi
   fi
-  command -v "$BIN" >/dev/null || die "llama-server not found (pacman -S llama-cpp)"
+  command -v "$BIN" >/dev/null || die "llama-server not found (paru -S llama-cpp)"
   [[ -f "$GGUF" ]] || die "model missing: $GGUF"
   [[ -z "$MMPROJ" || -f "$MMPROJ" ]] || die "image projector missing: $MMPROJ"
-  local extra=(); [[ -n "$MMPROJ" ]] && extra=(--mmproj "$MMPROJ")
+  local extra=("${EXTRA_ARGS[@]}")
+  [[ -n "$MMPROJ" ]] && extra+=(--mmproj "$MMPROJ")
 
-  mkdir -p "$(dirname "$LOG")"
+  mkdir -p "$(dirname "$LOG")" "$SLOT_DIR"
   printf '%sStarting%s %s on :%s ' "$C_B" "$C_OFF" "$(basename "$GGUF")" "$PORT"
-  setsid "$BIN" -m "$GGUF" -t "$THREADS" -c "$CTX" --parallel 1 -fa on --jinja \
+  setsid "$BIN" -m "$GGUF" \
+    -t "$THREADS" -tb "$THREADS_BATCH" \
+    -c "$CTX" -b "$BATCH" -ub "$UBATCH" \
+    --parallel 1 -fa on --jinja --no-warmup \
+    --cache-ram "$CACHE_RAM" --slot-save-path "$SLOT_DIR" \
     --host 127.0.0.1 --port "$PORT" --alias "$ALIAS" "${extra[@]}" \
     </dev/null >"$LOG" 2>&1 &
   disown 2>/dev/null
@@ -145,12 +161,12 @@ cmd_on() {
             printf '  opencode -m local/%s\n' "$ALIAS"
             printf '  omp --model local/%s --tools read,bash,edit,write,grep,glob   %s(lean: 7.5k prompt tokens vs 16k)%s\n' "$ALIAS" "$C_DIM" "$C_OFF"
             printf '  pi --provider local --model %s --system-prompt "You are a helpful assistant."\n' "$ALIAS"
-            printf '  %s(pi without --system-prompt sends ~10.8k tokens = ~6 min of prefill)%s\n\n' "$C_DIM" "$C_OFF"
+            printf '  %s(pi without --system-prompt sends ~10.8k tokens)%s\n\n' "$C_DIM" "$C_OFF"
             return 0; }
     [[ -n "$(pids)" ]] || { printf '\n\n%sdied%s\n' "$C_R" "$C_OFF"; tail -20 "$LOG"; return 1; }
-    printf '.'; sleep 2
+    printf '.'; sleep 1
   done
-  printf '\n\n%stimeout%s after 120s\n' "$C_R" "$C_OFF"; tail -20 "$LOG"; return 1
+  printf '\n\n%stimeout%s after 60s\n' "$C_R" "$C_OFF"; tail -20 "$LOG"; return 1
 }
 
 cmd_off() {
@@ -163,21 +179,26 @@ cmd_off() {
 }
 
 usage() {
-  local state
-  if up; then state="${C_G}on${C_OFF}  http://127.0.0.1:$PORT"; else state="${C_Y}off${C_OFF}"; fi
+  local state cur
+  if up; then
+    cur=$(running_alias)
+    state="${C_G}on${C_OFF}  http://127.0.0.1:$PORT  ${C_DIM}(${cur:-unknown})${C_OFF}"
+  else
+    state="${C_Y}off${C_OFF}"
+  fi
   cat <<EOF
 local — the laptop-local LLM
 
-  local on           granite-4.0-h-tiny (text, coding, tools, ~13 tok/s) on :$PORT
-  local image        gemma-4-E2B (reads images/screenshots, ~9 tok/s) on :$PORT
-  local lfm          LFM3-1.7B uncensored (small agent model, ~21 tok/s, 1 GB) on :$PORT
+  local on           granite-4.0-h-tiny Q4_0 (text, coding, tools, ~18 tok/s, 16k ctx) on :$PORT
+  local image        gemma-4-E2B Q4_0 + vision (118 tok/s prefill, ~13 tok/s, 32k ctx) on :$PORT
+  local lfm          LFM3-1.7B Heretic Q4_0 (small uncensored agent, ~18 tok/s, 32k ctx, 1 GB) on :$PORT
   local off          stop whichever is running
 
-  opencode: registered as local/$ALIAS on every "local on"
+  opencode / pi / omp: registered under provider "local" on every start
 
   now: $state
 
-$(printf '%s' "$C_DIM")Env: LOCAL_PORT LOCAL_GGUF LOCAL_CTX LOCAL_THREADS LOCAL_ALIAS
+$(printf '%s' "$C_DIM")Env: LOCAL_PORT LOCAL_GGUF LOCAL_CTX LOCAL_THREADS LOCAL_THREADS_BATCH LOCAL_BATCH LOCAL_UBATCH LOCAL_CACHE_RAM LOCAL_ALIAS
 Log: $LOG$(printf '%s' "$C_OFF")
 EOF
 }
@@ -186,13 +207,16 @@ case "${1:-}" in
   on)              cmd_on ;;
   image)           GGUF="${LOCAL_GGUF:-$HOME/models/gemma/gemma-4-E2B-it-Q4_0.gguf}"
                    MMPROJ="$HOME/models/gemma/mmproj-gemma-4-E2B-it-Q8_0.gguf"
-                   ALIAS="${LOCAL_ALIAS:-gemma}"
-                   LABEL="gemma-4-E2B Q4_0 + vision (cachyT15, ~9 tok/s)"
+                   ALIAS="${LOCAL_ALIAS:-gemma}"; CTX="${LOCAL_CTX:-32768}"
+                   BATCH="${LOCAL_BATCH:-2048}"; UBATCH="${LOCAL_UBATCH:-512}"
+                   EXTRA_ARGS=(--temp 0.7 --top-p 0.95 --top-k 64 --min-p 0.05 --dry-multiplier 0.5 --reasoning-budget "${LOCAL_REASONING_BUDGET:-512}")
+                   LABEL="gemma-4-E2B Q4_0 + vision (cachyT15, ~13 tok/s, 118 pp)"
                    cmd_on ;;
-  lfm)             BIN="$HOME/llama.cpp-cpu/build/bin/llama-server"
-                   GGUF="${LOCAL_GGUF:-$HOME/models/lfm3/LFM3-1.7B-Uncensored-AD-Q4_K_M.gguf}"
+  lfm)             GGUF="${LOCAL_GGUF:-$HOME/models/lfm3/LFM3-1.7B-Heretic-Abliterated-Q4_0.gguf}"
                    ALIAS="${LOCAL_ALIAS:-lfm3}"; CTX="${LOCAL_CTX:-32768}"
-                   LABEL="LFM3-1.7B Uncensored Q4_K_M (cachyT15, ~21 tok/s)"
+                   BATCH="${LOCAL_BATCH:-2048}"; UBATCH="${LOCAL_UBATCH:-512}"
+                   EXTRA_ARGS=(--temp 0.6 --top-p 0.95 --min-p 0.05 --dry-multiplier 0.5 --reasoning-budget "${LOCAL_REASONING_BUDGET:-512}")
+                   LABEL="LFM3-1.7B Heretic Q4_0 (cachyT15, ~18 tok/s, 1 GB)"
                    cmd_on ;;
   off)             cmd_off ;;
   "" | -h | --help) usage ;;
