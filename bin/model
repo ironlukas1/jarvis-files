@@ -32,14 +32,14 @@ rexec() { # rexec [args...]  — script on stdin, args as $1..$n
 #
 # rec: key | name | quant | size | n-cpu-moe | tok/s | path/id | ctx | ngl | reasoning | chat-template | purpose | vision(y/n) | grade
 MODELS=(
-  "spark-x26-4b|Spark-X2.6 4B|IQ4_XS|2.4 GiB|0|171|/mnt/models3/new/spark/Spark-X2.6-4B-GSQ-RCO-IQ4_XS.gguf|859392|99|||research|n|S"
-  "cyber-tiel-35b|Cyber-Tiel-Coder 35B-A3B|IQ4_XS MTP|16.9 GiB|0|154|/mnt/models3/new/cyber-tiel/Cyber-Tiel-Coder-35B-A3B-MTP-UD-IQ4_XS.gguf|169984|99|||coding|y|S"
-  "gemma26-heretic|Gemma-4 26B-A4B heretic|Q4_K_M|15.6 GiB|0|129|/mnt/models3/new/gemma26-heretic/gemma-4-26B-A4B-it-uncensored-heretic-Q4_K_M.gguf|262144|99|||uncensored|y|S"
-  "hauhau-gemma-e4b|HauhauCS Gemma-4 E4B|Q4_K_M|5.0 GiB|0|126|/mnt/models3/new/hauhau-gemma/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf|131072|99|||research|y|S"
-  "qwen38-27b-gsq-iq3xxs|Qwen3.8 27B GSQ-RCO|IQ3_XXS MTP|9.7 GiB|0|71|/mnt/models2/candidates/qwen38-27b-gsq-rco/Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf|213504|99|low|/home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja|general|y|S"
-  "swift15-heretic|Swift-1.5 Qwen3.8 27B Heretic|IQ3_S MTP|11.3 GiB|0|67|/mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-IQ3_S-mtp.gguf|176128|99|low|/home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja|uncensored|y|S"
-  "swift15-pi|Swift-1.5 27B + pi LoRA|IQ3_S MTP|11.6 GiB|0|63|/mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-IQ3_S-mtp.gguf|262144|99|low|/home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja|pi-coding|n|S"
-  "flash-next-abl-iq2xs|Qwen3.8 FN abliterated|IQ2_XS|63 GiB|0|31|/mnt/models2/candidates/flash-next-abliterated/IQ2_XS/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ2_XS-00001-of-00002.gguf|131072|99|||uncensored|y|A"
+  "spark-x26-4b|Spark-X2.6 4B|IQ4_XS|2.4 GiB|0|190|/mnt/models3/new/spark/Spark-X2.6-4B-GSQ-RCO-IQ4_XS.gguf|880896|99|||research|n|S"
+  "cyber-tiel-35b|Cyber-Tiel-Coder 35B-A3B|IQ4_XS MTP|16.9 GiB|0|174|/mnt/models3/new/cyber-tiel/Cyber-Tiel-Coder-35B-A3B-MTP-UD-IQ4_XS.gguf|262144|99|||coding|y|S"
+  "gemma26-heretic|Gemma-4 26B-A4B heretic|Q4_K_M|15.6 GiB|0|151|/mnt/models3/new/gemma26-heretic/gemma-4-26B-A4B-it-uncensored-heretic-Q4_K_M.gguf|262144|99|||uncensored|y|S"
+  "hauhau-gemma-e4b|HauhauCS Gemma-4 E4B|Q4_K_M|5.0 GiB|0|150|/mnt/models3/new/hauhau-gemma/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf|131072|99|||research|y|S"
+  "swift15-heretic|Swift-1.5 Qwen3.8 27B Heretic|IQ3_S MTP|11.3 GiB|0|83|/mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-IQ3_S-mtp.gguf|262144|99|low|/home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja|uncensored|y|S"
+  "qwen38-27b-gsq-iq3xxs|Qwen3.8 27B GSQ-RCO|IQ3_XXS MTP|9.7 GiB|0|79|/mnt/models2/candidates/qwen38-27b-gsq-rco/Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf|262144|99|low|/home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja|general|y|S"
+  "swift15-pi|Swift-1.5 27B + pi LoRA|IQ3_S MTP|11.6 GiB|0|75|/mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-IQ3_S-mtp.gguf|244992|99|low|/home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja|pi-coding|n|S"
+  "flash-next-abl-iq2xs|Qwen3.8 FN abliterated|IQ2_XS|63 GiB|0|40|/mnt/models2/candidates/flash-next-abliterated/IQ2_XS/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ2_XS-00001-of-00002.gguf|131072|99|||uncensored|y|A"
 )
 
 C_OFF=$'\e[0m'; C_DIM=$'\e[2m'; C_B=$'\e[1m'; C_G=$'\e[32m'; C_Y=$'\e[33m'; C_R=$'\e[31m'; C_C=$'\e[36m'
