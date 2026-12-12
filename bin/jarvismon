@@ -62,6 +62,24 @@ def nvme_map():
 NVME = nvme_map()
 
 
+def nvme_slots():
+    """{'nvme-pci-2200': 1} from ~/.config/jarvismon/slots, lines '<pci addr> <slot>'."""
+    out = {}
+    for line in (read(os.path.expanduser("~/.config/jarvismon/slots"), "") or "").splitlines():
+        f = line.split("#")[0].split()
+        if len(f) < 2:
+            continue
+        try:
+            bus, dev = f[0].split(":")[-2], f[0].split(":")[-1].split(".")[0]
+            out[f"nvme-pci-{bus}{dev}"] = int(f[1])
+        except Exception:
+            continue
+    return out
+
+
+NVME_SLOT = nvme_slots()
+
+
 # ---------------------------------------------------------------- sensor read
 def sensors_json():
     try:
@@ -485,7 +503,7 @@ def ai_activity():
     return _ACT_CACHE["v"]
 
 
-LLAMA_PORTS = (8000, 8010, 8020)   # fixed extras; llama-swap upstreams are added
+LLAMA_PORTS = (8000, 8010, 8011, 8020, 8080)   # fixed extras; llama-swap upstreams are added
 LS_CONFIG = os.path.expanduser("~/.config/llama-swap/config.yaml")
 _PORTS_CACHE = {"t": 0.0, "v": None}
 
@@ -779,8 +797,10 @@ def frame():
 
     # ---- Disks, one line per physical drive, with its own temp
     buf.append(f"\n{B}DISKS{N}")
-    for chip in sorted(c for c in temps if c.startswith("nvme")):
+    for chip in sorted((c for c in temps if c.startswith("nvme")),
+                       key=lambda c: (NVME_SLOT.get(c, 99), c)):
         name, model, mounted = NVME.get(chip, (chip, "?", True))
+        slot = NVME_SLOT.get(chip)
         rd, wr = rates.get(name, (0.0, 0.0))
         comp = next((t for t in temps[chip] if "Composite" in t[0]), None)
         tv = comp[1] if comp else 0
@@ -796,7 +816,7 @@ def frame():
             cap = f"   {D}(bez FS){N}"
         buf.append(f"  {name:<8} {col(tv,tc-25,tc-10)}{tv:5.1f}°C{N}{D}/{tc:.0f}{N}  "
                    f"read {C}{rd:7.0f}{N} MB/s  write {wr:6.0f} MB/s{tag}" + cap)
-        buf.append(f"{D}           {model[:34]}" + ("  " + " ".join(others) if others else "") + N)
+        buf.append(f"{D}           " + (f"slot {slot} · " if slot else "") + f"{model[:34]}" + ("  " + " ".join(others) if others else "") + N)
 
     # ---- LAN
     if nrates:
