@@ -97,7 +97,7 @@ The 5070 Ti is not used by any container; it is for light AI jobs (`~/llama.cpp/
 /usr/local/sbin/ppf-backup    nightly backup script (root cron 02:00)
 ```
 
-`~/homelab` is a git repo (since 2026-12-13). `.gitignore` is a whitelist: compose files, Dockerfiles, `*.md`, `*.py`,
+`~/homelab` is a git repo (since 2026-12-13). Remotes (both private): `origin` = github.com/ironlukas1/homelab-live, `forgejo` = git.misaligned.dev/lunix/homelab-live. max has no login for them: push from the laptop (`git clone --bare max:/home/admin/homelab` or fetch into an existing clone, then push to both). `.gitignore` is a whitelist: compose files, Dockerfiles, `*.md`, `*.py`,
 and named config dirs (infra/dynamic, monitoring, homeassistant/config yaml, ...). Data, `.env`, secrets, DBs, logs, `*.bak*` stay out.
 A new config type needs a `!` rule in `.gitignore`. The old `*.bak-*`/`*.pre-*` files were archived to
 `/mnt/synology/Backups/homelab-bak-archive-20261213.tar.gz` and deleted.
