@@ -9,6 +9,7 @@ services:
       - ./data:/opt/data
       - /home/ocino/ObsidianVault:/knowledge/vault:ro
       - /home/admin/homelab/AGENTS.md:/knowledge/homelab-AGENTS.md:ro
+      - /home/ocino/vex-handoff:/handoff  # coding hand-offs, run on the host by vex-handoff.path (user ocino)
     environment:
       - TZ=Europe/Bratislava
       - SEARXNG_URL=http://searxng:8080

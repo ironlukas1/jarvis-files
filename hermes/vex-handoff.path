@@ -1,0 +1,8 @@
+[Unit]
+Description=Run Vex coding hand-offs
+
+[Path]
+DirectoryNotEmpty=%h/vex-handoff/inbox
+
+[Install]
+WantedBy=default.target
