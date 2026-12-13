@@ -97,8 +97,10 @@ The 5070 Ti is not used by any container; it is for light AI jobs (`~/llama.cpp/
 /usr/local/sbin/ppf-backup    nightly backup script (root cron 02:00)
 ```
 
-Convention here: before editing a config, copy it to `<file>.bak-<reason>` next to the original.
-Many such backups exist (`*.bak-*`, `*.pre-jarvis` = state before the ppf→max move, `*.pre-gpu`).
+`~/homelab` is a git repo (since 2026-12-13). `.gitignore` is a whitelist: compose files, Dockerfiles, `*.md`, `*.py`,
+and named config dirs (infra/dynamic, monitoring, homeassistant/config yaml, ...). Data, `.env`, secrets, DBs, logs, `*.bak*` stay out.
+A new config type needs a `!` rule in `.gitignore`. The old `*.bak-*`/`*.pre-*` files were archived to
+`/mnt/synology/Backups/homelab-bak-archive-20261213.tar.gz` and deleted.
 
 ## Services
 
@@ -164,12 +166,15 @@ Admin panels are only behind their own logins today (see `documentation/security
 | daily | watchtower image updates | container |
 | ~00:13 | the user's laptop pushes its backup over SSH (as ocino, `ssh max`) into `/mnt/synology/Backups/cachyT15/` | laptop timer |
 
-`ppf-backup`: dumps Immich postgres + snapshots Vaultwarden into `_dumps/` (keeps 7), then
-`rsync -a --delete` of `/home/admin/homelab` (minus `data/`, `media_automation/`, `navidrome/`,
-`jellyfin/cache/`, `monitoring/prometheus/data/`, `immich/postgres/`) and `/etc/` to the Synology,
-writes `LAST_BACKUP.txt` there. Log: `/var/log/ppf-backup.log`. It refuses to write if the CIFS
-mount is missing. **First run on max: 2026-10-12 02:00** — check that log.
-
+`ppf-backup` (source: `scripts/ppf-backup` in this repo; `/usr/local/sbin/ppf-backup` is a symlink to it):
+dumps Immich postgres + snapshots Vaultwarden, n8n, online-firma into `_dumps/` (keeps 7), then
+`rsync -a --delete` of `/home/admin/homelab` (minus `data/`, `media_automation/transcode-cache/`, `*/MediaCover/`,
+`jellyfin/cache/`, `monitoring/data/prometheus/`, `immich/postgres/`) and `/etc/` to the Synology.
+Files it overwrites or deletes go to `Backups/ppf-server/changed/<date>/` and are kept 7 days (~4 GB/day).
+Then pulls p620 `/home/ocino` (minus models, venvs, CUDA, llama.cpp builds; ~10 GB) to `Backups/p620/home/`.
+Writes `LAST_BACKUP.txt` and `/var/lib/node_exporter/textfile/backup.prom`; Prometheus alerts
+`BackupFailed`, `BackupStale` (>26 h) and `BackupTargetFull` (>90%) fire from that. Log: `/var/log/ppf-backup.log`.
+It refuses to write if the CIFS mount is missing. Everything is on the Synology in the same house: no offsite copy.
 ## Firewall (ufw)
 
 Default deny incoming. Allowed: 22 (any); 8123 from LAN + 172.22/16;
@@ -208,7 +213,8 @@ Syncthing's 22000 is **not** opened: devices reach max via QUIC hole-punching or
    `space/data/space.sqlite` (HA token, sessions).
 2. Ask the user before anything destructive or user-visible: deleting data, `docker compose down -v`,
    pruning volumes, changing router-facing ports, restarting HA during the day, powering hosts off.
-3. Back up a file (`*.bak-<reason>`) before editing it; validate (`docker compose config -q`,
+3. Do not make `*.bak` copies: `git diff` / `git commit` in `~/homelab` instead (commit only your own changes,
+   other agents may be mid-edit). Validate (`docker compose config -q`,
    YAML parse) before restarting a service.
 4. Keep HA, voice ports and Prometheus off the public internet.
 5. Prefer `sudo docker compose -f <dir>/docker-compose.yml …` over raw `docker run`.
@@ -232,6 +238,9 @@ this host since 2026-10-12, by ppf before that) and `_dumps/`. Migration scripts
 `~/cutover-jarvis.{sh,log}`, `~/jarvis-prep.{sh,log}`.
 
 ## Change log
+- 2026-12-13 (cleanup, problem 3): central logs. `monitoring/` now also runs `loki` (30-day retention, data `monitoring/data/loki`, port 3100 bound to 192.168.100.15 only for LAN pushes) and `alloy` (ships every container's logs + max's journal). Grafana has a `Loki` datasource: Explore -> Loki -> `{container="traefik"}` or `{host="max",unit="docker.service"}`. p620 not shipping yet.
+- 2026-12-13 (cleanup, problem 2): ppf-backup moved into git (`scripts/`), keeps overwritten/deleted files 7 days, now includes *arr configs and p620 home, fixed the Prometheus exclude (wrong path, ~0.5 GB/day mirrored). New alerts BackupFailed/BackupStale/BackupTargetFull via node-exporter textfile collector.
+- 2026-12-13 (cleanup, problem 1): `~/homelab` put under git (whitelist `.gitignore`); 499 `*.bak*`/`*.pre-*` files and dirs archived to Synology `Backups/homelab-bak-archive-20261213.tar.gz` and deleted. Rule 3 now says commit, not `.bak`.
 - 2026-12-13 (hermes, wave 2): agent renamed **Vex** (personality in `hermes/data/SOUL.md`, backup `SOUL.md.bak-default`). Read-only mounts: `/home/ocino/ObsidianVault` → `/knowledge/vault`, `homelab/AGENTS.md` → `/knowledge/homelab-AGENTS.md` (keep editing AGENTS.md in place; replacing the file breaks the single-file mount). Web: `web.search_backend` searxng (`SEARXNG_URL=http://searxng:8080`), `web.extract_backend` firecrawl (`FIRECRAWL_API_URL=http://firecrawl-api-1:3002`). Homelab: new container `vex-dockerproxy` (tecnativa socket proxy, CONTAINERS=1 + ALLOW_RESTARTS=1, POST=0) on internal network `vex-docker` shared only with `hermes`; Hermes cron "homelab watchdog" every 5m runs `data/scripts/homelab-watch.py` (--no-agent): restarts unhealthy containers (max 3/h each), pushes to the phone only for crash loops or repeat failures; log `data/logs/homelab-watch.log`.
 - 2026-12-13 (hermes, wave 1 of the Big G replacement): new `hermes/` stack = Hermes Agent (Nous) container `hermes`, image `hermes-agent-push:local` (official `nousresearch/hermes-agent` + pywebpush/dnspython via `hermes/Dockerfile`; watchtower off: rebuild after pulling a new upstream image). Brain: default `gpt-6-luna` via the user's ChatGPT Go sign-in (provider openai-codex, ~6 months; switch back to p620 when it ends); second provider `p620` = llama-swap `qwen4-35b` (uncensored use; `agent.reasoning_overrides` qwen4-35b: low, its template rejects medium). Public: `hermes.misaligned.dev` = gateway API :8642 (bearer `API_SERVER_KEY` in `data/.env`), `hermes-app.misaligned.dev` = webapp/dashboard :9120 (basic sign-in, user `lukas`; password set by the user, not stored on disk). Phone app: Ares (Play Store). Push: official `hermes-mobile-app-connector` → Ares push relay (plugin `data/plugins/ares-push-relay`, source `hermes/ares-src`) on 127.0.0.1:8651 inside the container, run by the s6 service `ares-relay` baked into the image (`hermes/ares-relay-run`); health `docker exec hermes curl -s 127.0.0.1:8651/health`. Phone paired from Ares Settings → Notifications. Community `mobile-push` plugin installed but disabled. ntfy was tried and removed the same day (user rejected it). Big G (n8n) + Open WebUI still run in parallel until the replacement passes a week.
 - 2026-12-13 (online-firma -> max only): online-firma `LOCAL_URL` now `http://172.22.0.1:8400` (max llama-swap-sub, qwen38-27b-gsq-iq3xxs); `LOCAL2_URL` removed, so p620 is no longer used by online-firma (backup `online-firma/docker-compose.yml.bak-max-only-20261213`). `p620-tunnel` container still runs but is unused. Note: max has ~1/3 of p620 context; only 1 of 622 past local jobs had >8 pages. p620 llama-swap is being cut to qwen4-35b + comfyui (agentic eval 2026-12-13: qwen4 beat swift15).
