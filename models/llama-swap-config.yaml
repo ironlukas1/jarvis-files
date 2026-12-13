@@ -1,5 +1,5 @@
 # Jarvis local AI pipeline — llama-swap runtime on p620 (RTX 3090 24 GB + Threadripper PRO 3975WX 32C).
-# Exclusive swapping: one model resident at a time; idle models unload after 30 min (globalTTL: 1800).
+# One main model (qwen4-35b, never unloads) + ComfyUI since 2026-12-13; other GGUFs stay on disk (see git history for their entries).
 # No aliases — every client uses the exact model id below.
 #
 # Runtime tuning (empirically verified 2026-12-02 on llama.cpp-b12557 + driver 595.99):
@@ -38,158 +38,6 @@ macros:
     --host 127.0.0.1
 
 models:
-  "spark-x26-4b":
-    name: "Spark-X2.6-4B GSQ-RCO IQ4_XS"
-    description: "Tiny S-grade fast research model (4 parallel slots, q8_0 KV, prompt cache reuse, DRY)."
-    cmd: >-
-      ${llama} -m /mnt/models3/new/spark/Spark-X2.6-4B-GSQ-RCO-IQ4_XS.gguf
-      ${common} -b 2048 -ub 512 --parallel 4 -ctk q8_0 -ctv q8_0 --cache-reuse 256
-      --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0.05
-      --dry-multiplier 0.6 --dry-base 1.75 --dry-allowed-length 3 --dry-penalty-last-n 1024
-      --log-file ${state}/cand-spark-x26-4b.log --log-timestamps --port 8326
-    proxy: http://127.0.0.1:8326
-    ttl: 1800
-    capabilities:
-      in: [text]
-      out: [text]
-      tools: true
-      context: 880896
-
-  "cyber-tiel-35b":
-    name: "Cyber-Tiel-Coder 35B-A3B IQ4_XS (MTP + vision)"
-    description: "Fastest S-grade coding/cyber MoE + vision (MTP-4, full 262k ctx, full q8_0 KV)."
-    cmd: >-
-      ${llama} -m /mnt/models3/new/cyber-tiel/Cyber-Tiel-Coder-35B-A3B-MTP-UD-IQ4_XS.gguf
-      ${common} -ctk q8_0 -ctv q8_0 --fit-target 1024
-      --spec-type draft-mtp --spec-draft-n-max 4 --spec-draft-n-ubatch 512
-      --reasoning-budget 4096
-      --mmproj /mnt/models3/new/cyber-tiel/mmproj-BF16.gguf
-      --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0.05
-      --log-file ${state}/cand-cyber-tiel-35b.log --log-timestamps --port 8320
-    proxy: http://127.0.0.1:8320
-    ttl: 1800
-    capabilities:
-      in: [text, image]
-      out: [text]
-      tools: true
-      context: 262144
-
-  "gemma26-heretic":
-    name: "Gemma-4 26B-A4B heretic Q4_K_M (vision)"
-    description: "Fast S-grade Gemma-4 MoE + vision (full 262k ctx, q8_0 KV, prompt cache reuse, DRY)."
-    cmd: >-
-      ${llama} -m /mnt/models3/new/gemma26-heretic/gemma-4-26B-A4B-it-uncensored-heretic-Q4_K_M.gguf
-      ${common} -ctk q8_0 -ctv q8_0 --cache-reuse 256
-      --mmproj /mnt/models3/new/gemma26-heretic/gemma-4-26B-A4B-it-mmproj-BF16.gguf
-      --temp 0.7 --top-p 0.95 --top-k 40 --min-p 0.05
-      --dry-multiplier 0.6 --dry-base 1.75 --dry-allowed-length 3 --dry-penalty-last-n 1024
-      --log-file ${state}/cand-gemma26-heretic.log --log-timestamps --port 8330
-    proxy: http://127.0.0.1:8330
-    ttl: 1800
-    capabilities:
-      in: [text, image]
-      out: [text]
-      tools: true
-      context: 262144
-
-  "hauhau-gemma-e4b":
-    name: "HauhauCS Gemma-4-E4B Aggressive Q4_K_M (vision)"
-    description: "Compact S-grade Gemma-4 vision model (2 parallel slots, lossless f16 KV, cache reuse, DRY)."
-    cmd: >-
-      ${llama} -m /mnt/models3/new/hauhau-gemma/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf
-      ${common} --parallel 2 -ctk f16 -ctv f16 --cache-reuse 256
-      --mmproj /mnt/models3/new/hauhau-gemma/mmproj-Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-f16.gguf
-      --temp 0.7 --top-p 0.95 --top-k 40 --min-p 0.05
-      --dry-multiplier 0.6 --dry-base 1.75 --dry-allowed-length 3 --dry-penalty-last-n 1024
-      --log-file ${state}/cand-hauhau-gemma-e4b.log --log-timestamps --port 8325
-    proxy: http://127.0.0.1:8325
-    ttl: 1800
-    capabilities:
-      in: [text, image]
-      out: [text]
-      tools: true
-      context: 131072
-
-  "qwen38-27b-gsq-iq3xxs":
-    name: "Qwen3.8-27B GSQ-RCO IQ3_XXS (MTP + vision)"
-    description: "General S-grade 27B + vision / online-firma OCR (MTP-4, full 262k ctx, full q8_0 KV)."
-    cmd: >-
-      ${llama} -m /mnt/models2/candidates/qwen38-27b-gsq-rco/Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf
-      ${common} -ctk q8_0 -ctv q8_0 --fit-target 800
-      --spec-type draft-mtp --spec-draft-n-max 4 --spec-draft-n-ubatch 512
-      --chat-template-file /home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja
-      --reasoning-effort low --reasoning-budget 2048
-      --mmproj /mnt/models2/candidates/qwen38-27b-gsq-rco/mmproj-Qwen3.8-27B-BF16.gguf
-      --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0.05
-      --log-file ${state}/cand-qwen38-27b-gsq-iq3xxs.log --log-timestamps --port 8302
-    proxy: http://127.0.0.1:8302
-    ttl: 1800
-    capabilities:
-      in: [text, image]
-      out: [text]
-      tools: true
-      context: 262144
-
-  "swift15-heretic":
-    name: "Swift-1.5 27B heretic (IQ3_S MTP + vision)"
-    description: "Uncensored daily-driver 27B + vision (MTP-4, full 262k ctx, q8_0/q4_0 KV)."
-    cmd: >-
-      ${llama} -m /mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-IQ3_S-mtp.gguf
-      ${common} -ctk q8_0 -ctv q4_0 --fit-target 1024
-      --spec-type draft-mtp --spec-draft-n-max 4 --spec-draft-n-ubatch 512
-      --chat-template-file /home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja
-      --reasoning-effort low --reasoning-budget 2048
-      --mmproj /mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-mmproj-F16.gguf
-      --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0.05
-      --log-file ${state}/cand-swift15-heretic.log --log-timestamps --port 8301
-    proxy: http://127.0.0.1:8301
-    ttl: 1800
-    capabilities:
-      in: [text, image]
-      out: [text]
-      tools: true
-      context: 262144
-
-  "swift15-pi":
-    name: "Swift-1.5 27B heretic + pi-adapted LoRA (IQ3_S MTP)"
-    description: "swift15-heretic + pi coding LoRA (MTP-4, full 262k ctx, upgraded full q8_0 KV)."
-    cmd: >-
-      ${llama} -m /mnt/models2/candidates/swift-1.5-heretic/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-IQ3_S-mtp.gguf
-      ${common} -ctk q8_0 -ctv q8_0 --fit-target 900
-      --spec-type draft-mtp --spec-draft-n-max 4 --spec-draft-n-ubatch 512
-      --chat-template-file /home/ocino/jarvis-files/models/templates/qwen38-27b-unsloth.jinja
-      --reasoning-effort low --reasoning-budget 2048
-      --lora /mnt/models2/candidates/pi-adapted/Qwen3.8-27B-pi-lora-F16.gguf
-      --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0.05
-      --log-file ${state}/cand-swift15-pi.log --log-timestamps --port 8339
-    proxy: http://127.0.0.1:8339
-    ttl: 1800
-    capabilities:
-      in: [text]
-      out: [text]
-      tools: true
-      context: 244992
-
-  "flash-next-abl-iq2xs":
-    name: "Qwen3.8-Flash-Next abliterated IQ2_XS (vision)"
-    description: "Heavyweight RAM-spill abliterated MoE + vision (32 CPU cores, 131k ctx, q8_0/q4_0 KV, DRY)."
-    cmd: >-
-      ${llama} -m /mnt/models2/candidates/flash-next-abliterated/IQ2_XS/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ2_XS-00001-of-00002.gguf
-      --jinja -fa on -ctk q8_0 -ctv q4_0 -b 4096 -ub 1024 --no-warmup
-      --fit on --fit-target 512 -c 131072
-      --parallel 1 -t 32 -tb 32 --host 127.0.0.1
-      --mmproj /mnt/models2/candidates/flash-next-abliterated/mmproj-Qwen3.8-Flash-Next-BF16.gguf
-      --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0.05 --presence-penalty 0.8
-      --dry-multiplier 0.6 --dry-base 1.75 --dry-allowed-length 3 --dry-penalty-last-n 1024
-      --log-file ${state}/cand-flash-next-abl-iq2xs.log --log-timestamps --port 8306
-    proxy: http://127.0.0.1:8306
-    ttl: 1800
-    capabilities:
-      in: [text, image]
-      out: [text]
-      tools: true
-      context: 131072
-
   "qwen4-35b":
     name: "Qwen4-35B-A3B abliterated GSQ-RCO IQ3_XXS (MTP-3 + vision)"
     description: "SC117 abliterated GSQ-RCO IQ3_XXS (2026-12-07 official MTP + vision): full GPU offload, Q8_0 engram in RAM via --ple, 312k ctx, llama.cpp b12977. 153 tok/s, prefill 4.0k."
@@ -202,7 +50,7 @@ models:
       --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
       --log-file ${state}/cand-qwen4-35b.log --log-timestamps --port 8340
     proxy: http://127.0.0.1:8340
-    ttl: 1800
+    ttl: 0   # main model: never unload (agent + daily use)
     capabilities:
       in: [text, image]
       out: [text]

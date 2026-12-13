@@ -1,0 +1,26 @@
+{
+ "research-bus-line": {
+  "A": "qwen4-35b",
+  "B": "swift15-heretic"
+ },
+ "research-boards": {
+  "A": "swift15-heretic",
+  "B": "qwen4-35b"
+ },
+ "school-explain-transistor": {
+  "A": "qwen4-35b",
+  "B": "swift15-heretic"
+ },
+ "write-teacher-email": {
+  "A": "qwen4-35b",
+  "B": "swift15-heretic"
+ },
+ "write-readme-rewrite": {
+  "A": "swift15-heretic",
+  "B": "qwen4-35b"
+ },
+ "write-oped": {
+  "A": "swift15-heretic",
+  "B": "qwen4-35b"
+ }
+}
