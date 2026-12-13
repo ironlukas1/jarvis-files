@@ -1,0 +1,51 @@
+services:
+  hermes:
+    # official image + mobile-push deps (see Dockerfile); rebuild after pulling a new nousresearch/hermes-agent
+    image: hermes-agent-push:local
+    container_name: hermes
+    restart: unless-stopped
+    command: gateway run
+    volumes:
+      - ./data:/opt/data
+      - /home/ocino/ObsidianVault:/knowledge/vault:ro
+      - /home/admin/homelab/AGENTS.md:/knowledge/homelab-AGENTS.md:ro
+    environment:
+      - TZ=Europe/Bratislava
+      - SEARXNG_URL=http://searxng:8080
+      - FIRECRAWL_API_URL=http://firecrawl-api-1:3002
+    mem_limit: 4g
+    cpus: 2
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+      - "traefik.enable=true"
+      - "traefik.http.routers.hermes.rule=Host(`hermes.misaligned.dev`)"
+      - "traefik.http.routers.hermes.entrypoints=websecure"
+      - "traefik.http.routers.hermes.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.hermes.service=hermes"
+      - "traefik.http.services.hermes.loadbalancer.server.port=8642"
+      - "traefik.http.routers.hermes-app.rule=Host(`hermes-app.misaligned.dev`)"
+      - "traefik.http.routers.hermes-app.entrypoints=websecure"
+      - "traefik.http.routers.hermes-app.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.hermes-app.service=hermes-app"
+      - "traefik.http.services.hermes-app.loadbalancer.server.port=9120"
+    networks:
+      - homelab
+      - vex-docker
+  # Vex's only Docker access: list/inspect containers + restart. No exec, no create, no images.
+  vex-dockerproxy:
+    image: tecnativa/docker-socket-proxy:latest
+    container_name: vex-dockerproxy
+    restart: unless-stopped
+    environment:
+      - CONTAINERS=1
+      - ALLOW_RESTARTS=1
+      - POST=0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - vex-docker
+networks:
+  homelab:
+    external: true
+  vex-docker:
+    internal: true
