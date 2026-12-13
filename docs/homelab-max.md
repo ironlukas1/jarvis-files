@@ -219,6 +219,8 @@ Syncthing's 22000 is **not** opened: devices reach max via QUIC hole-punching or
 4. Keep HA, voice ports and Prometheus off the public internet.
 5. Prefer `sudo docker compose -f <dir>/docker-compose.yml …` over raw `docker run`.
 6. Remember watchtower: a container may have changed version overnight; read its logs first.
+7. Git: push only when the user asks, and then always to both Forgejo (`git.misaligned.dev`, remote usually `forgejo`)
+   and GitHub (usually `origin`).
 
 ## Open items / leftovers (as of 2026-10-12)
 

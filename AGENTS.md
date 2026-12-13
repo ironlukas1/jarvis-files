@@ -36,6 +36,7 @@ It runs from the laptop `cachyT15` and talks to other machines. Full homelab map
 - Never re-enable SSH password auth on max.
 - Check live state before trusting any doc. Update `/home/admin/homelab/AGENTS.md` on max when the homelab changes, then re-copy it to `docs/homelab-max.md`.
 - The server is at the user's uncle's place; physical actions go through him.
+- Git: push only when the user asks, and then always to both Forgejo (`git.misaligned.dev`, remote usually `forgejo`) and GitHub (usually `origin`).
 
 ## This laptop: cachyT15 (checked live 2026-10-19)
 
