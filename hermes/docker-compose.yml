@@ -31,6 +31,7 @@ services:
     networks:
       - homelab
       - vex-docker
+      - bigg  # personal-bridge (EduPage + Gmail)
   # Vex's only Docker access: list/inspect containers + restart. No exec, no create, no images.
   vex-dockerproxy:
     image: tecnativa/docker-socket-proxy:latest
@@ -49,3 +50,5 @@ networks:
     external: true
   vex-docker:
     internal: true
+  bigg:
+    external: true
