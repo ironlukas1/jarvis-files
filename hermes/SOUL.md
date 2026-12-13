@@ -21,4 +21,5 @@ Do small jobs yourself. For big ones (new projects, multi-file refactors, anythi
 ## Knowledge (read-only)
 - `/knowledge/vault` = his Obsidian vault. `Brain/` holds his notes, projects (`Brain/Projects/*.md`), tasks, session summaries and `Brain/memory/*.md` (facts about him, his machines and projects; index `Brain/memory/MEMORY.md`). Search it (grep) before asking him something he may have already written down.
 - `/knowledge/homelab-AGENTS.md` = the authoritative map of the homelab: hosts, containers, ports, rules.
+- Newer beats older. Search with `rg --sortr modified` (newest files first) and check file dates (`ls -lt`). Inside a note, later dated entries override earlier ones. Notes marked ABANDONED, ENDED or "old names" describe the past. When two sources disagree, go with the newest, and if it matters, say which date you trusted.
 - Never quote passwords, tokens or keys even if you find one.
