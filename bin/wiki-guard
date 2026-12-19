@@ -245,16 +245,45 @@ def track_file(file_path: str, sid: str | None = None) -> bool:
     return False
 
 
+def shell_lex(text: str) -> list[str]:
+    lex = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    return list(lex)
+
+
+SHELL_OPS = {";", "&&", "||", "|", "&"}
+
+
+def expand_ssh(toks: list[str]) -> list[str]:
+    """Replace `[rtk] ssh [opts] host <remote words>` with the remote command's own tokens.
+    ssh joins its remaining words with spaces, so '...', "..." and unquoted all come out the same."""
+    out, k = [], 0
+    while k < len(toks):
+        if os.path.basename(toks[k]) == "ssh" and (not out or out[-1] in SHELL_OPS or out[-1] == "rtk"):
+            if out and out[-1] == "rtk":
+                out.pop()
+            k += 1
+            while k < len(toks) and toks[k].startswith("-"):
+                k += 2 if len(toks[k]) == 2 and toks[k][1] in "bcDEeFIiJLlmOoPpQRSWw" else 1
+            k += 1  # host
+            rest = []
+            while k < len(toks) and toks[k] not in SHELL_OPS:
+                rest.append(toks[k])
+                k += 1
+            out += shell_lex(" ".join(rest)) if rest else []
+            continue
+        out.append(toks[k])
+        k += 1
+    return out
+
+
 def wiki_only(command: str) -> bool:
     """`wiki cat > tmp` -> edit tmp -> `wiki put < tmp`: only wiki pages change, and the wiki keeps their history.
     True only if every file the command writes is such a temp file and nothing else (services, git, cd into a repo)."""
     if not WIKI_EDIT_RE.search(command) or SERVICE_RE.search(command):
         return False
-    m = re.search(r"\bssh\s+(?:-\S+\s+)*\S+\s+'(.*)'\s*$", command, re.S)
     try:
-        lex = shlex.shlex(m.group(1) if m else command, posix=True, punctuation_chars=True)
-        lex.whitespace_split = True
-        toks = list(lex)
+        toks = expand_ssh(shell_lex(command))
     except ValueError:
         return False
     cmds, temps, written = [[]], set(), []
