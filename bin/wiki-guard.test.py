@@ -25,16 +25,31 @@ run("git", "init", "-q"); open(f"{repo}/a", "w").write("1"); run("git", "add", "
 run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
 open(f"{repo}/wip", "w").write("user work from before the session")
 ns2["REPOS"][:] = [repo]
-ns2["snapshot"]("s1")
-def check(name, want):
+pre, post, changed = ns2["snapshot"], ns2["after_tool"], ns2["changed_repos"]
+def tool(sid, action):
+    pre(sid); action(); post(sid)
+def check(name, sid, want):
     global bad
-    got = bool(ns2["changed_repos"]("s1")); bad += got != want; print("OK " if got == want else "BAD", "snap", name)
-check("nothing changed (old WIP ignored)", False)
-open(f"{repo}/a", "w").write("2"); check("tracked file edited", True)
-ns2["cmd_clear"]("s1"); check("after wiki log: new baseline", False)
-open(f"{repo}/new", "w").write("x"); check("new untracked file", True)
-ns2["cmd_clear"]("s1"); run("git", "add", "-A"); run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c")
-check("commit made", True)
-ns2["cmd_clear"]("s1"); os.remove(f"{repo}/wip"); check("file deleted", True)
-print("pending shows repo:", any(i.startswith("repo:") for i in ns2["collect_pending"]("s1")))
+    got = bool(changed(sid)); bad += got != want; print("OK " if got == want else "BAD", "snap", name)
+def write(name, text):
+    return lambda: open(f"{repo}/{name}", "w").write(text)
+pre("s1")
+check("nothing changed (old WIP ignored)", "s1", False)
+tool("s1", write("a", "2")); check("own edit of tracked file", "s1", True)
+ns2["cmd_clear"]("s1"); check("after wiki log: new baseline", "s1", False)
+tool("s1", write("new", "x")); check("own new file", "s1", True)
+ns2["cmd_clear"]("s1")
+tool("s1", lambda: (run("git", "add", "-A"), run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c")))
+check("own commit", "s1", True)
+ns2["cmd_clear"]("s1"); tool("s1", lambda: os.remove(f"{repo}/wip")); check("own delete", "s1", True)
+ns2["cmd_clear"]("s1")
+tool("s1", write("b", "edited then"))
+tool("s1", lambda: os.remove(f"{repo}/b")); check("own change undone again", "s1", False)
+# two agents in one repo
+ns2["cmd_clear"]("s1"); pre("s2")
+tool("s2", write("by-s2", "x"))
+pre("s1"); check("A not blamed for B's new file", "s1", False); check("B sees its own file", "s2", True)
+tool("s1", write("by-s1", "y")); check("A sees its own file", "s1", True)
+ns2["cmd_clear"]("s1"); pre("s1"); check("A logged; B still pending", "s2", True); check("A clean after log", "s1", False)
+print("pending shows repo:", any(i.startswith("repo:") for i in ns2["collect_pending"]("s2")))
 print("failures:", bad)

@@ -2,7 +2,6 @@
 """wiki-guard: tracks unlogged homelab/jarvis changes and enforces wiki.misaligned.dev logging
 across git hooks, Claude Code, Antigravity, Pi, and OpenCode.
 """
-import hashlib
 import json
 import os
 import re
@@ -135,43 +134,96 @@ def collect_pending(sid: str | None = None, cwd: str | None = None, workspaces: 
     return uniq[-6:]
 
 
-def fingerprint(repo: str) -> str:
-    """Hash of HEAD + every uncommitted change (tracked diff, untracked file names/sizes/mtimes)."""
+def repo_state(repo: str) -> dict[str, str]:
+    """HEAD plus one signature per dirty path (status code, size, mtime). Clean paths are absent."""
     def git(*args: str) -> bytes:
         return subprocess.run(["git", "-C", repo, *args], capture_output=True, timeout=10).stdout
-    h = hashlib.sha1(git("rev-parse", "HEAD") + git("diff", "HEAD", "--binary"))
-    for f in sorted(git("ls-files", "-o", "--exclude-standard", "-z").split(b"\0")):
+    state = {"<HEAD>": git("rev-parse", "HEAD").decode().strip()}
+    entries = iter(git("status", "--porcelain=v1", "-z", "-uall").split(b"\0"))
+    for e in entries:
+        if len(e) < 4:
+            continue
+        code, path = e[:2].decode(), e[3:].decode(errors="replace")
+        if code[0] in "RC":
+            next(entries, None)  # skip the rename source
         try:
-            st = os.stat(os.path.join(repo, f.decode(errors="replace"))) if f else None
+            st = os.stat(os.path.join(repo, path))
+            state[path] = f"{code}:{st.st_size}:{st.st_mtime_ns}"
         except OSError:
-            st = None
-        if st:
-            h.update(f + f"\t{st.st_size}\t{st.st_mtime_ns}\n".encode())
-    return h.hexdigest()
+            state[path] = f"{code}:gone"
+    return state
 
 
 def snap_path(sid: str | None) -> Path:
     return STATE_DIR / f"snap-{safe_sid(sid) or 'shared'}.json"
 
 
-def snapshot(sid: str | None, force: bool = False) -> None:
-    """Remember what the repos looked like when this session started (or last logged)."""
-    p = snap_path(sid)
-    if not REPOS or (p.exists() and not force):
-        return
+def load_snap(sid: str | None) -> dict | None:
+    try:
+        snap = json.loads(snap_path(sid).read_text())
+        return snap if "base" in snap and "mine" in snap else None  # older format: start over
+    except Exception:
+        return None
+
+
+def save_snap(sid: str | None, snap: dict) -> None:
     ensure_dir()
-    for old in STATE_DIR.glob("snap-*.json"):
-        if time.time() - old.stat().st_mtime > 7 * 86400:
-            old.unlink(missing_ok=True)
-    p.write_text(json.dumps({r: fingerprint(r) for r in REPOS}))
+    snap_path(sid).write_text(json.dumps(snap))
+
+
+def diff_keys(a: dict, b: dict) -> set[str]:
+    return {k for k in a.keys() | b.keys() if a.get(k) != b.get(k)}
+
+
+def snapshot(sid: str | None, force: bool = False) -> None:
+    """Before a tool runs. First call (or after a wiki log): remember the repos as they are.
+    Later calls: changes that appeared while this session was not running a tool belong to
+    another agent or the user, so fold them into the baseline instead of blaming this session."""
+    if not REPOS:
+        return
+    snap = None if force else load_snap(sid)
+    if snap is None:
+        ensure_dir()
+        for old in STATE_DIR.glob("snap-*.json"):
+            if time.time() - old.stat().st_mtime > 7 * 86400:
+                old.unlink(missing_ok=True)
+        save_snap(sid, {"base": {r: repo_state(r) for r in REPOS}, "mine": {r: [] for r in REPOS}})
+        return
+    for r in REPOS:
+        cur = repo_state(r)
+        base = snap["base"].setdefault(r, cur)
+        mine = set(snap["mine"].setdefault(r, []))
+        for k in diff_keys(base, cur) - mine:
+            if k in cur:
+                base[k] = cur[k]
+            else:
+                base.pop(k, None)
+    save_snap(sid, snap)
+
+
+def after_tool(sid: str | None) -> None:
+    """After a tool ran: anything that differs from the baseline now was changed during this session's tool."""
+    # shortcut: two agents whose tool calls overlap in time can both claim the same change.
+    snap = load_snap(sid)
+    if snap is None:
+        return
+    for r in REPOS:
+        if r in snap["base"]:
+            snap["mine"][r] = sorted(set(snap["mine"].get(r, [])) | diff_keys(snap["base"][r], repo_state(r)))
+    save_snap(sid, snap)
 
 
 def changed_repos(sid: str | None) -> list[str]:
-    try:
-        old = json.loads(snap_path(sid).read_text())
-    except Exception:
+    snap = load_snap(sid)
+    if snap is None:
         return []
-    return [r for r in REPOS if r in old and fingerprint(r) != old[r]]
+    out = []
+    for r in REPOS:
+        if r in snap["base"] and snap["mine"].get(r):
+            cur, base = repo_state(r), snap["base"][r]
+            if any(cur.get(k) != base.get(k) for k in snap["mine"][r]):
+                out.append(r)
+    return out
 
 
 def track_file(file_path: str, sid: str | None = None) -> bool:
@@ -256,6 +308,7 @@ def cmd_claude_post() -> int:
     cwd = data.get("cwd")
     tool = data.get("tool_name", "")
     inp = data.get("tool_input") or {}
+    after_tool(sid)
     if tool in ("Edit", "Write", "MultiEdit"):
         track_file(inp.get("file_path", ""), sid=sid)
     elif tool == "Bash":
@@ -280,7 +333,7 @@ def cmd_agy_post() -> int:
     data = read_stdin_json()
     sid = data.get("conversationId")
     cwd = data.get("cwd")
-    snapshot(sid)
+    after_tool(sid)
     tc = data.get("toolCall") or {}
     name = tc.get("name", "")
     args = tc.get("args") or {}
@@ -342,6 +395,9 @@ def main() -> int:
         return cmd_mark(sys.argv[2], sys.argv[3], sid=sid)
     if sub == "snap":
         snapshot(sys.argv[2] if len(sys.argv) > 2 else None)
+        return 0
+    if sub == "post":
+        after_tool(sys.argv[2] if len(sys.argv) > 2 else None)
         return 0
     if sub == "claude-pre":
         return cmd_claude_pre()
