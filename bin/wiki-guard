@@ -52,6 +52,12 @@ MUTATION_RE = re.compile(
 WIKI_LOG_RE = re.compile(
     r"(?:^|[\s;&|'\"/])wiki(?:\s+(?:-a|--author)\s+\S+|\s+--author=\S+)*\s+log\s"
 )
+WIKI_EDIT_RE = re.compile(r"(?:^|[\s;&|'\"/])wiki(?:\s+(?:-a|--author)\s+\S+|\s+--author=\S+)*\s+(?:cat|put)\s")
+SERVICE_RE = re.compile(
+    r"\b(?:docker|systemctl|ufw|crontab|apt(?:-get)?|paru|pacman|mount|umount|sqlite3|"
+    r"git\s+(?:commit|reset|revert|checkout|merge|rebase|cherry-pick|push))\b"
+)
+REAL_PATH_RE = re.compile(r"(?:/home/|/etc/|/mnt/|/opt/|/srv/|/var/|/space|~/)")
 SSH_TARGET_RE = re.compile(r"\bssh\b[^\n]*\b(?:max|p620|dell|192\.168\.100\.(?:15|59|68)|109\.230\.37\.235)\b")
 
 
@@ -238,6 +244,14 @@ def track_file(file_path: str, sid: str | None = None) -> bool:
     return False
 
 
+def wiki_only(command: str) -> bool:
+    """`wiki cat` -> edit a temp copy -> `wiki put`: only wiki pages change, and the wiki keeps their history."""
+    if not WIKI_EDIT_RE.search(command):
+        return False
+    rest = re.sub(r"(?:~|/home/\w+)/(?:bin|\.local/bin)/wiki\b", "wiki", command)
+    return not SERVICE_RE.search(rest) and not REAL_PATH_RE.search(rest)
+
+
 def track_bash(command: str, sid: str | None = None, cwd: str | None = None) -> bool:
     if not command or not command.strip():
         return False
@@ -246,6 +260,8 @@ def track_bash(command: str, sid: str | None = None, cwd: str | None = None) -> 
         cmd_clear(sid)
         return False
     if READONLY_RE.match(command) and not MUTATION_RE.search(command):
+        return False
+    if wiki_only(command):
         return False
     if SSH_TARGET_RE.search(command) and MUTATION_RE.search(command):
         summary = " ".join(command.strip().splitlines()[:1])[:140]

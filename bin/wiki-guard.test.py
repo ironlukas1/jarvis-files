@@ -52,4 +52,12 @@ pre("s1"); check("A not blamed for B's new file", "s1", False); check("B sees it
 tool("s1", write("by-s1", "y")); check("A sees its own file", "s1", True)
 ns2["cmd_clear"]("s1"); pre("s1"); check("A logged; B still pending", "s2", True); check("A clean after log", "s1", False)
 print("pending shows repo:", any(i.startswith("repo:") for i in ns2["collect_pending"]("s2")))
+wiki_cases = {
+  """rtk ssh max 'cd /tmp && ~/bin/wiki cat "Agent log" > al.md && sed -i "2s/a/b/" al.md && WIKI_AUTHOR=x ~/bin/wiki put "Agent log" "fix" < al.md; rm -f al.md'""": 0,
+  """ssh max 'wiki cat X > a.md; sed -i s/a/b/ /etc/hosts'""": 1,
+  """ssh max 'wiki put X m < a.md && docker restart y'""": 1,
+  """ssh max 'cd /home/admin/homelab && wiki cat X > a.md && rm -f a.md'""": 1,
+}
+for c, want in wiki_cases.items():
+    got = bool(ns2["track_bash"](c, sid="w")); bad += got != want; print("OK " if got == want else "BAD", "wiki-edit", c[:60])
 print("failures:", bad)
