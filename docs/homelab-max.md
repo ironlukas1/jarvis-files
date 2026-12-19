@@ -171,6 +171,7 @@ dumps Immich postgres + snapshots Vaultwarden, n8n, online-firma into `_dumps/` 
 `rsync -a --delete` of `/home/admin/homelab` (minus `data/`, `media_automation/transcode-cache/`, `*/MediaCover/`,
 `jellyfin/cache/`, `monitoring/data/prometheus/`, `immich/postgres/`) and `/etc/` to the Synology.
 Files it overwrites or deletes go to `Backups/ppf-server/changed/<date>/` and are kept 7 days (~4 GB/day).
+All its rsyncs use `--inplace`: the Synology CIFS share loses the mtime on rsync's normal temp-file+rename, which made every file look new each night.
 Then pulls p620 `/home/ocino` (minus models, venvs, CUDA, llama.cpp builds; ~10 GB) to `Backups/p620/home/`.
 Writes `LAST_BACKUP.txt` and `/var/lib/node_exporter/textfile/backup.prom`; Prometheus alerts
 `BackupFailed`, `BackupStale` (>26 h) and `BackupTargetFull` (>90%) fire from that. Log: `/var/log/ppf-backup.log`.
@@ -240,6 +241,9 @@ this host since 2026-10-12, by ppf before that) and `_dumps/`. Migration scripts
 `~/cutover-jarvis.{sh,log}`, `~/jarvis-prep.{sh,log}`.
 
 ## Change log
+- 2026-12-16 (Minecraft back): friends could not join atm.misaligned.dev (mc-router: "Unable to find registered backend"). Cause: the 2026-12-13 cleanup removed the stopped `atm10` and `minecraft` containers + images, and mc-router's auto-scale only starts containers that exist. Fix: `sudo docker compose up -d` in `minecraft-atm10/` (compose file is `compose.yml`); world data untouched (last save 2026-12-02). The 48 'Tried to load invalid item' errors at boot are old (same count in the 2026-12-02 logs). BMC5 (`minecraft/`) is still removed; same command in `minecraft/` brings it back. Guard: `bash-guard.sh` now blocks Claude from pruning stopped containers or removing the Minecraft ones.
+- 2026-12-15 (hermes cron fix): "mail + slack watcher" (ef16f225c3c6) kept failing or ending [SILENT] without real checks: the agent made up its own queries, e.g. Gmail `newer_than:35m` (= 35 *months*) with full bodies and Slack searches that pulled the whole day, ~590 KB, and then tried execute_code (blocked in cron). Prompt now fixes the exact calls: FETCH_EMAILS `in:inbox newer_than:1d`, 20, verbose/include_payload false; SEARCH_MESSAGES `after:<yesterday>`, 30, no auto_paginate; then filters to the last 35 min itself. Edited with `docker exec hermes hermes cron edit … --prompt`; the old prompt is in any older `data/cron/output/ef16f225c3c6/*.md`. Test run: 1.3 KB result, clean.
+- 2026-12-14 (Synology full): the Synology share (300 GB quota) hit 100 % in the 02:00 backup. Cause: the CIFS share drops mtimes on rsync's temp-file+rename, so every file was recopied nightly; since the 2026-12-13 `changed/` retention, that put a second copy of all of immich (123 GB) in `changed/2026-12-14/`. Fix: `--inplace` on all ppf-backup rsyncs (commit 2f46348), one-time `rsync -c` pass to repair the mirror's mtimes, `mkdir -p Backups/p620` (the p620 pull had failed on the missing parent).
 - 2026-12-13 (cleanup, pre-reboot): removed `voice/` (models only; code in git history), stopped containers atm10/minecraft/n8n-sandbox-certs removed (data + compose kept: `docker compose up -d` in `minecraft/` or `minecraft-atm10/` restores), `docker image prune -a` + builder prune freed 71 GB. Container list before reboot: `/home/admin/reboot-check/`.
 - 2026-12-13 (cleanup, problem 3): central logs. `monitoring/` now also runs `loki` (30-day retention, data `monitoring/data/loki`, port 3100 bound to 192.168.100.15 only for LAN pushes) and `alloy` (ships every container's logs + max's journal). Grafana has a `Loki` datasource: Explore -> Loki -> `{container="traefik"}` or `{host="max",unit="docker.service"}`. p620 forwards its whole journal via rsyslog (`/etc/rsyslog.d/90-loki.conf` on p620, disk queue) to Alloy's syslog listener 192.168.100.15:1514: `{host="p620",app="llama-swap"}`.
 - 2026-12-13 (cleanup, problem 2): ppf-backup moved into git (`scripts/`), keeps overwritten/deleted files 7 days, now includes *arr configs and p620 home, fixed the Prometheus exclude (wrong path, ~0.5 GB/day mirrored). New alerts BackupFailed/BackupStale/BackupTargetFull via node-exporter textfile collector.
@@ -371,7 +375,7 @@ Managed from space (Virtual Machines app); plain libvirt underneath, so `sudo vi
 ## Minecraft (added 2026-10-12)
 `minecraft/` = itzg/minecraft-server, TYPE=MODRINTH, pack better-mc-neoforge-bmc5 **v31** (MC 1.21.1, NeoForge), 12G heap, 5 slots, :25565 (ufw open). Data in minecraft/data. Watchtower disabled for it. Public name play.misaligned.dev must be a **DNS-only** (grey cloud) A record -> WAN IP; router needs TCP 25565 -> .15 (pending user).
 
-**Hostname routing (added 2026-10-23):** `minecraft-router/` = itzg/mc-router, the only thing on host :25565. Maps `play.misaligned.dev` -> `minecraft` (BMC5, default for bare-IP joins) and `atm.misaligned.dev` -> `atm10` (All the Mods 10, NeoForge 21.1.228, 10G, data in `minecraft-atm10/data`, from the user's atm100.zip). Both servers join docker network `mcnet` and publish no ports. Add a server = new container on `mcnet` + a MAPPING line. `atm.misaligned.dev` needs a DNS-only A record -> WAN IP. atm10 is still online-mode=true (pack default), no whitelist; BMC5 stays offline + whitelist.
+**Hostname routing (added 2026-10-23):** `minecraft-router/` = itzg/mc-router, the only thing on host :25565. Maps `play.misaligned.dev` -> `minecraft` (BMC5, default for bare-IP joins) and `atm.misaligned.dev` -> `atm10` (All the Mods 10, NeoForge 21.1.228, 10G, data in `minecraft-atm10/data`, from the user's atm100.zip). Both servers join docker network `mcnet` and publish no ports. mc-router stops idle servers (it does not remove them) and starts them again on join, so **never `docker container prune` or remove the stopped `minecraft`/`atm10` containers**: without them nobody can join. Claude Code on max enforces this: `~/.claude/hooks/bash-guard.sh` blocks container/system prune and removing `atm10`/`minecraft` by name. Add a server = new container on `mcnet` + a MAPPING line. `atm.misaligned.dev` needs a DNS-only A record -> WAN IP. atm10 is still online-mode=true (pack default), no whitelist; BMC5 stays offline + whitelist.
 
 ## space (added 2026-10-12)
 Web desktop for max at **https://space.misaligned.dev** (login = password + TOTP, single user). Source of truth:
@@ -424,3 +428,18 @@ build here). Don't hand-edit the deployed code or `space/docker-compose.yml` (de
 ## lifeos (added 2026-11-18)
 - prototype.misaligned.dev → container `lifeos` (node:24-alpine, read-only, uid 1000) in ~/homelab/lifeos. Traefik basic auth (user lifeos, password in Vaultwarden), ratelimit, noindex.
 - Code in ./app (copied from laptop ~/Projects/lifeos/prototype), data ./data/data.json, OpenRouter key in ./.env. Redeploy: scp server.mjs lib.mjs index.html artifacts.mjs to ./app, then docker restart lifeos.
+
+## Wiki: update it when you finish (every agent, every machine)
+
+wiki.misaligned.dev (Otter Wiki on max) is the source of truth for humans when no AI is around.
+After any change to max, p620, dell, Home Assistant, the homelab repo or the jarvis repo
+(skip only for read-only sessions):
+
+1. **Commit** the change in its git repo (`/home/admin/homelab` on max, `~/server` on the laptop). Push only when asked.
+2. **Agent log**, one entry per change. The revert must be exact steps a human can follow without AI:
+   `ssh max '~/bin/wiki log "<what changed>" "<how to revert>" "<why>"'`
+3. **Human pages**: bring the pages about what you touched up to date (`wiki ls`, `wiki cat "<Page>"`,
+   edit, `wiki put "<Page>" "<msg>" < file.md`), then add one plain-words line:
+   `ssh max '~/bin/wiki note "<what this is now, and why it is there>"'`
+
+Quote the whole remote command in single quotes, or ssh splits the arguments. Set `WIKI_AUTHOR=<agent>@<host>` before `wiki` to sign entries.

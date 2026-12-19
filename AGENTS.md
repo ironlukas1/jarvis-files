@@ -50,3 +50,18 @@ It runs from the laptop `cachyT15` and talks to other machines. Full homelab map
 - Claude Code hooks in `~/.claude/hooks/`: `bash-guard.sh` (blocks `rm -rf`, warns when disk >= 85% before heavy installs/builds), `sway-check.sh` (runs `sway -C` after sway config edits). The GLiNER2.5 `decide-guard.sh` hook and `bin/decide` were removed 2026-12-13 (too noisy).
 - Home Assistant MCP: `https://ha.misaligned.dev/api/mcp`, bearer token from env `HA_TOKEN` (the LAN IP is not reachable from here).
 - This file is `/home/lunix/server/AGENTS.md`; `~/AGENTS.md` is a symlink to it. The same section is appended on max in `/home/admin/homelab/AGENTS.md`.
+
+## Wiki: update it when you finish (every agent, every machine)
+
+wiki.misaligned.dev (Otter Wiki on max) is the source of truth for humans when no AI is around.
+After any change to max, p620, dell, Home Assistant, the homelab repo or the jarvis repo
+(skip only for read-only sessions):
+
+1. **Commit** the change in its git repo (`/home/admin/homelab` on max, `~/server` on the laptop). Push only when asked.
+2. **Agent log**, one entry per change. The revert must be exact steps a human can follow without AI:
+   `ssh max '~/bin/wiki log "<what changed>" "<how to revert>" "<why>"'`
+3. **Human pages**: bring the pages about what you touched up to date (`wiki ls`, `wiki cat "<Page>"`,
+   edit, `wiki put "<Page>" "<msg>" < file.md`), then add one plain-words line:
+   `ssh max '~/bin/wiki note "<what this is now, and why it is there>"'`
+
+Quote the whole remote command in single quotes, or ssh splits the arguments. Set `WIKI_AUTHOR=<agent>@<host>` before `wiki` to sign entries.
