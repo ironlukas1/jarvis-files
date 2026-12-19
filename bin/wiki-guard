@@ -280,14 +280,23 @@ def cmd_agy_post() -> int:
     data = read_stdin_json()
     sid = data.get("conversationId")
     cwd = data.get("cwd")
-    snapshot(sid)  # shortcut: Antigravity has no known pre-tool hook, so a change by its first tool is missed
+    snapshot(sid)
     tc = data.get("toolCall") or {}
     name = tc.get("name", "")
     args = tc.get("args") or {}
-    if name in ("edit_file", "write_file"):
-        track_file(args.get("Path", ""), sid=sid)
+    path = next((args[k] for k in ("TargetFile", "Path", "AbsolutePath", "FilePath") if isinstance(args.get(k), str)), "")
+    if data.get("error"):
+        pass  # the tool failed, nothing changed
+    elif name != "run_command" and path:
+        track_file(path, sid=sid)
     elif name == "run_command":
         track_bash(args.get("CommandLine", ""), sid=sid, cwd=cwd)
+    print("{}")
+    return 0
+
+
+def cmd_agy_pre() -> int:
+    snapshot(read_stdin_json().get("conversationId"))
     print("{}")
     return 0
 
@@ -362,6 +371,8 @@ def main() -> int:
         return cmd_claude_post()
     if sub == "claude-stop":
         return cmd_claude_stop()
+    if sub == "agy-pre":
+        return cmd_agy_pre()
     if sub == "agy-post":
         return cmd_agy_post()
     if sub == "agy-stop":
