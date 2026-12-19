@@ -1,0 +1,20 @@
+{
+ "research-bus-line": {
+  "A": "nemochonk-95b"
+ },
+ "research-boards": {
+  "A": "nemochonk-95b"
+ },
+ "school-explain-transistor": {
+  "A": "nemochonk-95b"
+ },
+ "write-teacher-email": {
+  "A": "nemochonk-95b"
+ },
+ "write-readme-rewrite": {
+  "A": "nemochonk-95b"
+ },
+ "write-oped": {
+  "A": "nemochonk-95b"
+ }
+}
