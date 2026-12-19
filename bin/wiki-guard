@@ -268,7 +268,7 @@ def build_reason(agent: str, items: list[str]) -> str:
         "Before finishing, follow the Wiki rule:\n"
         "1. Commit only your changes in the relevant git repo (if not already committed).\n"
         f"2. Log an entry on wiki.misaligned.dev:\n"
-        f'   {wiki_bin} --author {agent}@{HOST} log "<what changed>" "<exact human revert steps>" "<why>"\n'
+        f'   {wiki_bin} --author {agent}@{HOST} log --machines "<machines changed, e.g. max, p620>" "<what changed>" "<exact human revert steps>" "<why>"\n'
         "3. Update any affected human wiki pages (cat first, then put) and add a `note` if user-visible.\n"
         "(If this was read-only or nothing needs logging, run `wiki-guard clear`.)"
     )
@@ -284,7 +284,7 @@ def cmd_post_commit(repo_name: str) -> int:
     wiki_bin = "~/bin/wiki" if HOST == "max" else "wiki"
     print(
         f"\n[WIKI REQUIRED] Commit {sha} ({repo_name}: {subj}) is not logged on wiki.misaligned.dev yet.\n"
-        f'Run: {wiki_bin} --author <agent>@{HOST} log "<what changed>" "<exact human revert steps>" "<why>"\n'
+        f'Run: {wiki_bin} --author <agent>@{HOST} log --machines "<machines changed, e.g. max, p620>" "<what changed>" "<exact human revert steps>" "<why>"\n'
     )
     return 0
 

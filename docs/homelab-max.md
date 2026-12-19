@@ -439,7 +439,7 @@ Use `wiki` on cachyT15 (`~/.local/bin/wiki` -> `~/server/bin/wiki`, which safely
 
 1. **Commit** only your changes in the relevant git repo (`/home/admin/homelab` on max, `~/server` on the laptop) — don't sweep in unrelated WIP. Push only when asked.
 2. **Agent log** (every change). The revert must be exact steps a human can follow without AI:
-   `wiki --author <agent>@<host> log "<what changed>" "<how to revert>" "<why>"`
+   `wiki --author <agent>@<host> log --machines "<machines changed, e.g. max, p620>" "<what changed>" "<how to revert>" "<why>"`
 3. **Human pages**: bring the pages about what you touched up to date (`wiki ls`, `wiki cat "<Page>"`, edit, `wiki put "<Page>" "<msg>" < file.md` — always `cat` first so you don't wipe the page). For notable/user-visible changes (new service, machine/network/behavior change — skip tiny tweaks), add one plain-words line to `Changelog`:
    `wiki --author <agent>@<host> note "<what this is now, and why it is there>"`
 

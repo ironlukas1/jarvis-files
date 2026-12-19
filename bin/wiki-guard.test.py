@@ -4,7 +4,7 @@ ns = {}; exec(src, ns)
 L, M = ns["WIKI_LOG_RE"], ns["MUTATION_RE"]
 cases_log = {'wiki cat "Agent log"': 0, 'rg wiki docs/ | grep log': 0, 'wiki log "a" "b" "c"': 1,
   'wiki --author claude@x log "a" "b" "c"': 1, "ssh max 'WIKI_AUTHOR=a ~/bin/wiki log \"a\" \"b\" \"c\"'": 1,
-  'wiki --author=x log "a" "b" "c"': 1, '~/.local/bin/wiki note "x"': 0}
+  'wiki --author=x log "a" "b" "c"': 1, 'wiki --author claude@x log --machines "max, p620" "a" "b" "c"': 1, '~/.local/bin/wiki note "x"': 0}
 cases_mut = {"ssh max 'chmod +x /home/admin/homelab/scripts/x'": 1, "ssh max 'echo x | tee -a /etc/hosts'": 1,
   "ssh max 'docker compose -f x logs | grep restart'": 0, "ssh max 'docker compose up -d'": 1,
   "ssh max 'cd x && docker compose -f a.yml --project-name b up -d'": 1, "ssh max 'docker compose ps'": 0,
