@@ -57,11 +57,12 @@ wiki.misaligned.dev (Otter Wiki on max) is the source of truth for humans when n
 After any change to max, p620, dell, Home Assistant, the homelab repo or the jarvis repo
 (skip only for read-only sessions):
 
-1. **Commit** the change in its git repo (`/home/admin/homelab` on max, `~/server` on the laptop). Push only when asked.
-2. **Agent log**, one entry per change. The revert must be exact steps a human can follow without AI:
-   `ssh max '~/bin/wiki log "<what changed>" "<how to revert>" "<why>"'`
-3. **Human pages**: bring the pages about what you touched up to date (`wiki ls`, `wiki cat "<Page>"`,
-   edit, `wiki put "<Page>" "<msg>" < file.md`), then add one plain-words line:
-   `ssh max '~/bin/wiki note "<what this is now, and why it is there>"'`
+Use `wiki` on cachyT15 (`~/.local/bin/wiki` -> `~/server/bin/wiki`, which safely quotes args and forwards `WIKI_AUTHOR` over SSH) or `~/bin/wiki` directly on max (do not `ssh max` from max). Sign entries with `--author <agent>@<host>` (works in fish, bash, and zsh) or `WIKI_AUTHOR=<agent>@<host>`.
 
-Quote the whole remote command in single quotes, or ssh splits the arguments. Set `WIKI_AUTHOR=<agent>@<host>` before `wiki` to sign entries.
+1. **Commit** only your changes in the relevant git repo (`/home/admin/homelab` on max, `~/server` on the laptop) — don't sweep in unrelated WIP. Push only when asked.
+2. **Agent log** (every change). The revert must be exact steps a human can follow without AI:
+   `wiki --author <agent>@<host> log "<what changed>" "<how to revert>" "<why>"`
+3. **Human pages**: bring the pages about what you touched up to date (`wiki ls`, `wiki cat "<Page>"`, edit, `wiki put "<Page>" "<msg>" < file.md` — always `cat` first so you don't wipe the page). For notable/user-visible changes (new service, machine/network/behavior change — skip tiny tweaks), add one plain-words line to `Changelog`:
+   `wiki --author <agent>@<host> note "<what this is now, and why it is there>"`
+
+If running from another machine without the `wiki` shim, call `ssh max 'WIKI_AUTHOR=<agent>@<host> ~/bin/wiki ...'` with `< file.md` outside the quotes and avoid unescaped `'`, `` ` ``, or `$` inside double quotes. When homelab architecture/services change on max, also keep `/home/admin/homelab/AGENTS.md` (and `~/server/docs/homelab-max.md`) in sync.

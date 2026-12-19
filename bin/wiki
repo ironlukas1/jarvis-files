@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# wiki: local wrapper on cachyT15 -> max:~/bin/wiki (safe quoting + WIKI_AUTHOR forwarding).
+set -euo pipefail
+
+REMOTE=${WIKI_REMOTE:-max}
+AUTHOR=${WIKI_AUTHOR:-agent@$(hostname)}
+
+cmd="WIKI_AUTHOR=$(printf '%q' "$AUTHOR") ~/bin/wiki"
+for arg in "$@"; do
+  cmd+=" $(printf '%q' "$arg")"
+done
+
+needs_stdin=0
+i=1
+while [ "$i" -le $# ]; do
+  arg="${!i}"
+  case "$arg" in
+    -a|--author) i=$((i + 2)); continue ;;
+    --author=*)  i=$((i + 1)); continue ;;
+    put)         needs_stdin=1; break ;;
+    *)           break ;;
+  esac
+done
+
+if [ "$needs_stdin" -eq 1 ]; then
+  exec ssh "$REMOTE" "$cmd"
+else
+  exec ssh -n "$REMOTE" "$cmd"
+fi
