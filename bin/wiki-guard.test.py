@@ -57,6 +57,11 @@ wiki_cases = {
   """ssh max 'wiki cat X > a.md; sed -i s/a/b/ /etc/hosts'""": 1,
   """ssh max 'wiki put X m < a.md && docker restart y'""": 1,
   """ssh max 'cd /home/admin/homelab && wiki cat X > a.md && rm -f a.md'""": 1,
+  """ssh max 'wiki cat X > /home/ocino/al.md && sed -i "s/a b; c/d/" /home/ocino/al.md && wiki put X m < /home/ocino/al.md; rm -f /home/ocino/al.md'""": 0,
+  """ssh max 'wiki cat X > ~/al.md; rm -f ~/important'""": 1,
+  """ssh max 'wiki cat X > /etc/hosts && wiki put X m < /etc/hosts'""": 1,
+  """rtk ssh max 'cd /tmp && ~/bin/wiki cat "Agent log" > al.md && sed -i "0,/max (wiki script, AGENTS.md, Claude settings)/s//max (x)/" al.md && ~/bin/wiki cat "Agent log" | diff - al.md | grep -c "^>" && WIKI_AUTHOR=claude@cachyT15 ~/bin/wiki put "Agent log" "fix" < al.md; rm -f al.md'""": 0,
+  """ssh max 'wiki --author a@b cat A > a.md 2>/dev/null && wiki put A m < a.md > /dev/null; rm -f a.md b.md'""": 1,
 }
 for c, want in wiki_cases.items():
     got = bool(ns2["track_bash"](c, sid="w")); bad += got != want; print("OK " if got == want else "BAD", "wiki-edit", c[:60])
