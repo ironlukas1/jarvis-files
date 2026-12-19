@@ -255,10 +255,17 @@ SHELL_OPS = {";", "&&", "||", "|", "&"}
 
 
 def expand_ssh(toks: list[str]) -> list[str]:
-    """Replace `[rtk] ssh [opts] host <remote words>` with the remote command's own tokens.
-    ssh joins its remaining words with spaces, so '...', "..." and unquoted all come out the same."""
+    """Replace `[rtk] ssh [opts] host <remote words>` and `bash|sh|zsh -c '<script>'` with the tokens
+    of the command they run, recursively. ssh joins its remaining words with spaces, so '...', "..."
+    and unquoted all come out the same."""
     out, k = [], 0
     while k < len(toks):
+        at_cmd = not out or out[-1] in SHELL_OPS or out[-1] == "rtk"
+        if at_cmd and os.path.basename(toks[k]) in ("bash", "sh", "zsh") and k + 2 < len(toks) \
+                and re.fullmatch(r"-l?c", toks[k + 1]):
+            out += expand_ssh(shell_lex(toks[k + 2]))
+            k += 3
+            continue
         if os.path.basename(toks[k]) == "ssh" and (not out or out[-1] in SHELL_OPS or out[-1] == "rtk"):
             if out and out[-1] == "rtk":
                 out.pop()
@@ -270,7 +277,7 @@ def expand_ssh(toks: list[str]) -> list[str]:
             while k < len(toks) and toks[k] not in SHELL_OPS:
                 rest.append(toks[k])
                 k += 1
-            out += shell_lex(" ".join(rest)) if rest else []
+            out += expand_ssh(shell_lex(" ".join(rest))) if rest else []
             continue
         out.append(toks[k])
         k += 1

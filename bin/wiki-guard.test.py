@@ -66,6 +66,10 @@ wiki_cases = {
   """ssh -J max p620 "wiki cat X > /home/ocino/t.md && wiki put X m < /home/ocino/t.md && rm /home/ocino/t.md\"""": 0,
   """ssh max "wiki cat X > a.md; rm -f /home/ocino/notes.md\"""": 1,
   """ssh max "wiki cat X > a.md && wiki put X m < a.md" && rm -f ~/server/x""": 1,
+  """bash -c "ssh max 'wiki cat X > a.md && sed -i s/a/b/ a.md && wiki put X m < a.md; rm -f a.md'\"""": 0,
+  """bash -c 'ssh max "wiki cat X > a.md; rm -f /etc/foo"'""": 1,
+  """ssh max "ssh p620 'wiki cat X > t.md && wiki put X m < t.md; rm t.md'\"""": 0,
+  """sh -c "cd /tmp && wiki cat X > a.md && wiki put X m < a.md" && ssh max docker restart y""": 1,
 }
 for c, want in wiki_cases.items():
     got = bool(ns2["track_bash"](c, sid="w")); bad += got != want; print("OK " if got == want else "BAD", "wiki-edit", c[:60])
