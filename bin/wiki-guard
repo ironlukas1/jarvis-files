@@ -156,11 +156,15 @@ def track_bash(command: str, sid: str | None = None, cwd: str | None = None) -> 
         cmd_mark("ssh", summary, sid=sid)
         return True
     on_server = HOST in ("max", "p620", "dell")
-    lead_cd = re.match(r"\s*cd\s+(['\"]?)([^'\"\s;&|]+)\1\s*(?:&&|;|\n|$)", command)
-    if lead_cd:
-        cwd = os.path.normpath(os.path.join(cwd or os.getcwd(), os.path.expanduser(lead_cd.group(2))))
-    in_tracked_cwd = bool(cwd and any((cwd.rstrip("/") + "/").startswith(p) for p in TRACKED_PREFIXES))
-    if (on_server or in_tracked_cwd or HOMELAB_PATH_RE.search(command)) and MUTATION_RE.search(command):
+    # shortcut: splits on ; && || | newline without honouring quotes; good enough to follow cd/pushd.
+    cur, mutating_in_tracked = cwd or os.getcwd(), False
+    for seg in re.split(r"&&|\|\||[;\n|]", command):
+        step = re.match(r"\s*(?:cd|pushd)\s+(['\"]?)([^'\"\s]+)\1\s*$", seg)
+        if step:
+            cur = os.path.normpath(os.path.join(cur, os.path.expanduser(step.group(2))))
+        elif MUTATION_RE.search(seg) and any((cur.rstrip("/") + "/").startswith(p) for p in TRACKED_PREFIXES):
+            mutating_in_tracked = True
+    if mutating_in_tracked or ((on_server or HOMELAB_PATH_RE.search(command)) and MUTATION_RE.search(command)):
         summary = " ".join(command.strip().splitlines()[:1])[:140]
         cmd_mark("cmd", summary, sid=sid)
         return True
