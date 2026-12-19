@@ -48,14 +48,15 @@ rexec() { # rexec [args...]  — script on stdin, args as $1..$n
   else $SSH "$REMOTE" bash -s -- "$@"; fi
 }
 
-# All local models are llama.cpp GGUFs on p620 (/mnt/models2, /mnt/models3), served by
+# All local models are llama.cpp GGUFs on p620 (/mnt/models/llms), served by
 # llama-swap on :8000 (one model resident at a time, 30 min idle TTL, no aliases).
 # Adding a model? Read docs/model-rules.md first: wire it into llama-swap, measure
 # it with bin/bench-model, then add the row. Ordered fastest first.
 #
 # rec: key | name | quant | size | n-cpu-moe | tok/s | path/id | ctx | ngl | reasoning | chat-template | purpose | vision(y/n) | grade
 MODELS=(
-  "qwen4-35b|Qwen4 35B-A3B GSQ abliterated|IQ3_XXS MTP|34.7 GiB|0|153|/mnt/models3/new/qwen4-35b/GSQ-RCO-IQ3_XXS-abl/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf|312832|99|||uncensored|y|"
+  "qwen4-35b|Qwen4 35B-A3B GSQ abliterated|IQ3_XXS MTP|34.7 GiB|0|153|/mnt/models/llms/qwen4-35b/GSQ-RCO-IQ3_XXS-abl/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf|312832|99|||uncensored|y|"
+  "nemochonk-95b|NemoChonk Nano 95B Heretic|MXFP4_MOE MTP|51.4 GiB|28|81.3|/mnt/models/llms/nemochonk-95b-heretic/NemoChonk-Nano-95B-A7B-Heretic-MXFP4_MOE-00001-of-00002.gguf|131072|99|||uncensored|y|"
 )
 
 C_OFF=$'\e[0m'; C_DIM=$'\e[2m'; C_B=$'\e[1m'; C_G=$'\e[32m'; C_Y=$'\e[33m'; C_R=$'\e[31m'; C_C=$'\e[36m'
