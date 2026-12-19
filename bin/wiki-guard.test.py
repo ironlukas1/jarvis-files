@@ -23,7 +23,9 @@ tb = lambda c: ns2["track_bash"](c, sid="t", cwd="/home/lunix/server")
 cwd_cases = {"cd ~/Projects/nemec && cp a b": 0, "cd /home/lunix/ObsidianVault && sed -i s/a/b/ x.md": 0,
   "cp a b": 1, "cd bin && cp a b": 1, "cd ~/Projects/x && cp a ~/server/b": 1, "cd ~/Projects/x; cp a b": 0,
   "ls; cd ~/Projects/x && cp a b": 0, "cd ~/Projects/x && ls && cd ~/server && cp a b": 1,
-  "pushd ~/Projects/x && rm -f a": 0, "ls && cd /home/lunix/server/bin && mv a b": 1, "cd /tmp && echo hi | tee x": 0}
+  "pushd ~/Projects/x && rm -f a": 0, "ls && cd /home/lunix/server/bin && mv a b": 1, "cd /tmp && echo hi | tee x": 0,
+  "bash -c 'cd ~/Projects/x && cp a b'": 0, "bash -c \"cd ~/Projects/x; rm -f a\"": 0,
+  "bash -c 'cp a b'": 1, "cd ~/Projects/x && bash -c 'cd ~/server && mv a b'": 1, "sh -c 'cd bin && chmod +x a'": 1}
 for c, want in (cwd_cases.items() if ns2["HOST"] not in ("max", "p620", "dell") else []):
     got = bool(tb(c)); bad += got != want; print("OK " if got == want else "BAD", "cwd", c)
 print("failures:", bad)

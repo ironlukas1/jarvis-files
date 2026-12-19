@@ -158,7 +158,8 @@ def track_bash(command: str, sid: str | None = None, cwd: str | None = None) -> 
     on_server = HOST in ("max", "p620", "dell")
     # shortcut: splits on ; && || | newline without honouring quotes; good enough to follow cd/pushd.
     cur, mutating_in_tracked = cwd or os.getcwd(), False
-    for seg in re.split(r"&&|\|\||[;\n|]", command):
+    unwrapped = re.sub(r"\b(?:bash|sh|zsh)\s+-l?c\s+(['\"])(.*?)\1", r"\2", command, flags=re.S)
+    for seg in re.split(r"&&|\|\||[;\n|]", unwrapped):
         step = re.match(r"\s*(?:cd|pushd)\s+(['\"]?)([^'\"\s]+)\1\s*$", seg)
         if step:
             cur = os.path.normpath(os.path.join(cur, os.path.expanduser(step.group(2))))
