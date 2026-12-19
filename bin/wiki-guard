@@ -142,6 +142,23 @@ def track_file(file_path: str, sid: str | None = None) -> bool:
     return False
 
 
+def in_tracked(path: str) -> bool:
+    return any((path.rstrip("/") + "/").startswith(p) for p in TRACKED_PREFIXES)
+
+
+def step_writes_tracked(seg: str, cur: str) -> bool:
+    """cp/ln only write their target; any other writing step counts if it names a homelab path or runs in one."""
+    m = re.match(r"\s*(?:sudo\s+)?(?:cp|ln)\s+(.*)$", seg)
+    if not m:
+        return bool(HOMELAB_PATH_RE.search(seg)) or in_tracked(cur)
+    toks = [t.strip("'\"") for t in re.sub(r"\d*>>?&?\s*\S+", " ", m.group(1)).split()]
+    # shortcut: knows -t DIR and "last plain arg is the target"; --target-directory= is not parsed.
+    target = toks[toks.index("-t") + 1] if "-t" in toks[:-1] else ([t for t in toks if not t.startswith("-")] or [""])[-1]
+    targets = [target] + re.findall(r"(?<![0-9&])>>?\s*([^&\s]\S*)", seg)
+    return any(t and (HOMELAB_PATH_RE.search(t) or in_tracked(os.path.normpath(os.path.join(cur, os.path.expanduser(t)))))
+               for t in targets)
+
+
 def mutates_in_tracked(text: str, cur: str, inner: list[str] | None = None) -> bool:
     """Walk the command step by step, following cd/pushd/popd. bash -c '...', ( ... ) and $( ... )
     run as subshells. A step counts if it writes while in a tracked folder or names a homelab path."""
@@ -172,7 +189,7 @@ def mutates_in_tracked(text: str, cur: str, inner: list[str] | None = None) -> b
                 if verb == "pushd":
                     stack.append(cur)
             prev, cur = cur, new
-        elif MUTATION_RE.search(seg) and (HOMELAB_PATH_RE.search(seg) or any((cur.rstrip("/") + "/").startswith(p) for p in TRACKED_PREFIXES)):
+        elif MUTATION_RE.search(seg) and step_writes_tracked(seg, cur):
             hit = True
     return hit
 

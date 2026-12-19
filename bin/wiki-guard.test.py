@@ -32,7 +32,10 @@ cwd_cases = {"cd ~/Projects/nemec && cp a b": 0, "cd /home/lunix/ObsidianVault &
   "bash -c 'cd ~/Projects/x' && cp a b": 1, "cd ~/Projects/x && bash -c 'cd /home/ocino/.config/llama-swap' && cp a b": 0,
   "cd ~/Projects/x && bash -c 'cd ~/server' && cp a b": 0, "(cd ~/Projects/x && cp a b)": 0, "(cd ~/Projects/x) && cp a b": 1,
   "cd ~/Projects/x && (cd ~/server && rm -f a)": 1, "cd ~/Projects/x && echo $(cd ~/server && pwd) && cp a b": 0,
-  "cd ~/Projects/x && x=$(cd ~/server; rm -f a)": 1, "cd ~/Projects/x && ls ~/server && cp a b": 0, "cd ~/Projects/x && echo hi | tee ~/server/y": 1, "cd /home/ocino/.config/llama-swap && bash -c 'cd /tmp' && cp a b": 1,
+  "cd ~/Projects/x && x=$(cd ~/server; rm -f a)": 1, "cd ~/Projects/x && ls ~/server && cp a b": 0, "cd ~/Projects/x && echo hi | tee ~/server/y": 1,
+  "cp ~/server/a /tmp/b": 0, "cp /tmp/a ~/server/b": 1, "cp a /tmp/b": 0, "cp /tmp/a b": 1, "cd ~/Projects/x && cp ~/server/a b": 0,
+  "mv ~/server/a /tmp/b": 1, "ln -s ~/server/bin/wiki ~/.local/bin/wiki": 0, "cd ~/Projects/x && cp -t ~/server a b": 1,
+  "cd ~/Projects/x && cp ~/server/a b > ~/server/log": 1, "cp -r ~/server/docs /tmp/d 2>&1": 0, "cd /home/ocino/.config/llama-swap && bash -c 'cd /tmp' && cp a b": 1,
   "bash -c 'cd ~/Projects/x && sh -c \"cd ~/server && rm -f a\"'": 1}
 for c, want in (cwd_cases.items() if ns2["HOST"] not in ("max", "p620", "dell") else []):
     got = bool(tb(c)); bad += got != want; print("OK " if got == want else "BAD", "cwd", c)
