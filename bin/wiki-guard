@@ -13,8 +13,7 @@ from pathlib import Path
 
 STATE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "wiki-guard"
 SHARED_PENDING = STATE_DIR / "pending"
-LAST_LOG = STATE_DIR / "last-log"
-MAX_AGE_SECS = 3 * 3600  # ignore stale pending items older than 3 hours
+MAX_AGE_SECS = 24 * 3600  # ignore stale pending items older than a day
 HOST = socket.gethostname()
 
 TRACKED_PREFIXES = (
@@ -39,16 +38,19 @@ READONLY_RE = re.compile(
 # Mutating indicators inside ssh max/p620/dell or local homelab commands.
 MUTATION_RE = re.compile(
     r"(?:"
-    r"\bdocker\s+compose\b[^\n]*\b(?:up|down|restart|stop|start|rm|pull|build)\b|"
+    r"\bdocker\s+compose(?:\s+-{1,2}\S+(?:\s+[^\s-]\S*)?)*\s+(?:up|down|restart|stop|start|rm|pull|build)\b|"
     r"\bdocker\s+(?:stop|start|restart|rm|rmi|run|exec[^\n]*(?:rm|mv|cp|sed\s+-i|tee|mkdir|touch|update:workflow|unpublish:workflow)|network\s+(?:create|rm))\b|"
     r"\bsystemctl\s+(?:--user\s+)?(?:start|stop|restart|reload|enable|disable|daemon-reload)\b|"
     r"\bgit\s+(?:commit|reset|revert|checkout|merge|rebase|cherry-pick)\b|"
-    r"\b(?:sed\s+-i|rm\s+-|mv\s+|cp\s+|chmod\s+|chown\s+|ln\s+-|mkdir\s+|mount\s+|umount\s+|ufw\s+(?:allow|deny|delete|enable|disable)|crontab\s+-[er]|apt(?:-get)?\s+(?:install|remove|purge)|paru\s+-S|tee\s+|cat\s+>|sqlite3\b[^\n]*\.backup)\b|"
-    r"(?:^|[\s;&|])(?:sudo\s+)?(?:rm|mv|cp|ln|mkdir|mount|umount)\s+|"
-    r">\s*/(?:home/admin/homelab|home/ocino|etc|mnt/models)"
+    r"\b(?:sed\s+-i|rm\s+-|ln\s+-|ufw\s+(?:allow|deny|delete|enable|disable)|crontab\s+-[er]|apt(?:-get)?\s+(?:install|remove|purge)|paru\s+-S|sqlite3\b[^\n]*\.backup)\b|"
+    r"(?:^|[\s;&|'\"])(?:sudo\s+)?(?:rm|mv|cp|ln|mkdir|mount|umount|chmod|chown|tee|truncate)\s+|"
+    r">\s*(?:/home/admin/homelab|/home/ocino|/home/lunix/server|~/server|/etc|/mnt/models)"
     r")"
 )
 
+WIKI_LOG_RE = re.compile(
+    r"(?:^|[\s;&|'\"/])wiki(?:\s+(?:-a|--author)\s+\S+|\s+--author=\S+)*\s+log\s"
+)
 SSH_TARGET_RE = re.compile(r"\bssh\b[^\n]*\b(?:max|p620|dell|192\.168\.100\.(?:15|59|68)|109\.230\.37\.235)\b")
 HOMELAB_PATH_RE = re.compile(r"(?:/home/admin/homelab|/home/lunix/server|~/server|/mnt/models|/etc/fstab)")
 
@@ -68,22 +70,10 @@ def pending_path(sid: str | None = None) -> Path:
     return STATE_DIR / f"pending-{s}" if s else SHARED_PENDING
 
 
-def recent_last_log(within_secs: int) -> bool:
-    try:
-        ts = int(LAST_LOG.read_text().strip())
-        return (time.time() - ts) <= within_secs
-    except Exception:
-        return False
-
-
-def cmd_clear() -> int:
-    ensure_dir()
-    LAST_LOG.write_text(f"{int(time.time())}\n")
-    for p in STATE_DIR.glob("pending*"):
-        try:
-            p.unlink()
-        except OSError:
-            pass
+def cmd_clear(sid: str | None = None) -> int:
+    SHARED_PENDING.unlink(missing_ok=True)
+    if sid:
+        pending_path(sid).unlink(missing_ok=True)
     return 0
 
 
@@ -125,7 +115,7 @@ def collect_pending(sid: str | None = None, cwd: str | None = None, workspaces: 
     # Include shared pending (e.g. from git post-commit) only if this session is in a homelab/jarvis/home context.
     relevant_dirs = [d for d in ([cwd] if cwd else []) + (workspaces or []) if d]
     in_scope = not relevant_dirs or any(
-        d in ("/home/lunix", "/home/ocino", "/home/admin")
+        (HOST in ("max", "p620", "dell") and d in ("/home/ocino", "/home/admin"))
         or d.startswith("/home/lunix/server")
         or d.startswith("/home/admin/homelab")
         for d in relevant_dirs
@@ -156,8 +146,8 @@ def track_bash(command: str, sid: str | None = None, cwd: str | None = None) -> 
     if not command or not command.strip():
         return False
     # If the command itself ran `wiki ... log`, clear pending (covers raw `ssh max '~/bin/wiki log ...'` too).
-    if re.search(r"(?:^|[\s;&|'\"])(?:~/(?:bin|\.local/bin)/|/home/(?:ocino|lunix)/(?:bin|\.local/bin)/)?wiki\b[^\n]*\blog\b", command):
-        cmd_clear()
+    if WIKI_LOG_RE.search(command) or re.search(r"\bwiki-guard\s+clear\b", command):
+        cmd_clear(sid)
         return False
     if READONLY_RE.match(command) and not MUTATION_RE.search(command):
         return False
@@ -190,8 +180,6 @@ def build_reason(agent: str, items: list[str]) -> str:
 
 
 def cmd_post_commit(repo_name: str) -> int:
-    if recent_last_log(60):
-        return 0
     try:
         sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
         subj = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True).strip()
@@ -224,8 +212,6 @@ def cmd_claude_post() -> int:
         track_file(inp.get("file_path", ""), sid=sid)
     elif tool == "Bash":
         track_bash(inp.get("command", ""), sid=sid, cwd=cwd)
-    elif "home" in tool.lower() and any(k in tool.lower() for k in ("call_service", "turn_on", "turn_off", "set", "toggle", "update", "create", "delete")):
-        cmd_mark("ha-mcp", tool, sid=sid)
     return 0
 
 
@@ -282,7 +268,7 @@ def main() -> int:
         return 2
     sub = sys.argv[1]
     if sub == "clear":
-        return cmd_clear()
+        return cmd_clear(sys.argv[2] if len(sys.argv) > 2 else None)
     if sub == "status":
         sid = sys.argv[2] if len(sys.argv) > 2 else None
         cwd = sys.argv[3] if len(sys.argv) > 3 else None
