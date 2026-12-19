@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""wiki-guard: tracks unlogged homelab/jarvis changes and enforces wiki.misaligned.dev logging
+across git hooks, Claude Code, Antigravity, Pi, and OpenCode.
+"""
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+STATE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "wiki-guard"
+SHARED_PENDING = STATE_DIR / "pending"
+LAST_LOG = STATE_DIR / "last-log"
+MAX_AGE_SECS = 3 * 3600  # ignore stale pending items older than 3 hours
+HOST = socket.gethostname()
+
+TRACKED_PREFIXES = (
+    "/home/lunix/server/",
+    "/home/admin/homelab/",
+    "/home/ocino/.config/llama-swap/",
+)
+
+# Read-only commands that should never mark pending.
+READONLY_RE = re.compile(
+    r"^\s*(?:[A-Za-z_]\w*=\S+\s+)*(?:"
+    r"wiki\b|~/bin/wiki\b|/home/ocino/bin/wiki\b|"
+    r"git\s+(?:status|diff|log|show|branch|remote|ls-files|rev-parse)\b|"
+    r"ls\b|eza\b|cat\b|head\b|tail\b|rg\b|grep\b|fd\b|find\b|stat\b|file\b|du\b|df\b|"
+    r"ps\b|id\b|whoami\b|hostname\b|which\b|command\s+-v\b|echo\b|printf\b|"
+    r"docker\s+(?:ps|logs|inspect|images|network\s+ls|volume\s+ls|stats)\b|"
+    r"systemctl\s+(?:--user\s+)?(?:status|is-active|is-enabled|list-units|list-unit-files|list-timers|cat)\b|"
+    r"curl\s+(?!.*(?:-X\s*(?:POST|PUT|PATCH|DELETE)|--data|-d\s|-F\s))"
+    r")"
+)
+
+# Mutating indicators inside ssh max/p620/dell or local homelab commands.
+MUTATION_RE = re.compile(
+    r"(?:"
+    r"\bdocker\s+compose\b[^\n]*\b(?:up|down|restart|stop|start|rm|pull|build)\b|"
+    r"\bdocker\s+(?:stop|start|restart|rm|rmi|run|exec[^\n]*(?:rm|mv|cp|sed\s+-i|tee|mkdir|touch|update:workflow|unpublish:workflow)|network\s+(?:create|rm))\b|"
+    r"\bsystemctl\s+(?:--user\s+)?(?:start|stop|restart|reload|enable|disable|daemon-reload)\b|"
+    r"\bgit\s+(?:commit|reset|revert|checkout|merge|rebase|cherry-pick)\b|"
+    r"\b(?:sed\s+-i|rm\s+-|mv\s+|cp\s+|chmod\s+|chown\s+|ln\s+-|mkdir\s+|mount\s+|umount\s+|ufw\s+(?:allow|deny|delete|enable|disable)|crontab\s+-[er]|apt(?:-get)?\s+(?:install|remove|purge)|paru\s+-S|tee\s+|cat\s+>|sqlite3\b[^\n]*\.backup)\b|"
+    r"(?:^|[\s;&|])(?:sudo\s+)?(?:rm|mv|cp|ln|mkdir|mount|umount)\s+|"
+    r">\s*/(?:home/admin/homelab|home/ocino|etc|mnt/models)"
+    r")"
+)
+
+SSH_TARGET_RE = re.compile(r"\bssh\b[^\n]*\b(?:max|p620|dell|192\.168\.100\.(?:15|59|68)|109\.230\.37\.235)\b")
+HOMELAB_PATH_RE = re.compile(r"(?:/home/admin/homelab|/home/lunix/server|~/server|/mnt/models|/etc/fstab)")
+
+
+def ensure_dir() -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def safe_sid(sid: str | None) -> str:
+    if not sid:
+        return ""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", sid)[:80]
+
+
+def pending_path(sid: str | None = None) -> Path:
+    s = safe_sid(sid)
+    return STATE_DIR / f"pending-{s}" if s else SHARED_PENDING
+
+
+def recent_last_log(within_secs: int) -> bool:
+    try:
+        ts = int(LAST_LOG.read_text().strip())
+        return (time.time() - ts) <= within_secs
+    except Exception:
+        return False
+
+
+def cmd_clear() -> int:
+    ensure_dir()
+    LAST_LOG.write_text(f"{int(time.time())}\n")
+    for p in STATE_DIR.glob("pending*"):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    return 0
+
+
+def cmd_mark(source: str, detail: str, sid: str | None = None) -> int:
+    ensure_dir()
+    now = int(time.time())
+    line = f"{now}\t{source}\t{detail.replace(chr(10), ' ')[:200]}\n"
+    targets = [pending_path(sid)] if sid else [SHARED_PENDING]
+    for p in targets:
+        with p.open("a", encoding="utf-8") as f:
+            f.write(line)
+    return 0
+
+
+def read_fresh_pending(path: Path) -> list[str]:
+    try:
+        st = path.stat()
+        if (time.time() - st.st_mtime) > MAX_AGE_SECS:
+            path.unlink(missing_ok=True)
+            return []
+        lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        cutoff = time.time() - MAX_AGE_SECS
+        fresh = []
+        for ln in lines:
+            parts = ln.split("\t", 2)
+            if len(parts) == 3 and parts[0].isdigit() and int(parts[0]) >= cutoff:
+                fresh.append(f"{parts[1]}: {parts[2]}")
+        return fresh
+    except FileNotFoundError:
+        return []
+    except Exception:
+        return []
+
+
+def collect_pending(sid: str | None = None, cwd: str | None = None, workspaces: list[str] | None = None) -> list[str]:
+    items: list[str] = []
+    if sid:
+        items.extend(read_fresh_pending(pending_path(sid)))
+    # Include shared pending (e.g. from git post-commit) only if this session is in a homelab/jarvis/home context.
+    relevant_dirs = [d for d in ([cwd] if cwd else []) + (workspaces or []) if d]
+    in_scope = not relevant_dirs or any(
+        d in ("/home/lunix", "/home/ocino", "/home/admin")
+        or d.startswith("/home/lunix/server")
+        or d.startswith("/home/admin/homelab")
+        for d in relevant_dirs
+    )
+    if in_scope:
+        items.extend(read_fresh_pending(SHARED_PENDING))
+    # Deduplicate preserving order (keep last 6)
+    seen = set()
+    uniq = []
+    for it in items:
+        if it not in seen:
+            seen.add(it)
+            uniq.append(it)
+    return uniq[-6:]
+
+
+def track_file(file_path: str, sid: str | None = None) -> bool:
+    if not file_path:
+        return False
+    expanded = os.path.realpath(os.path.expanduser(file_path)) if os.path.exists(os.path.expanduser(file_path)) else os.path.expanduser(file_path)
+    if any(expanded.startswith(pref) for pref in TRACKED_PREFIXES):
+        cmd_mark("edit", expanded, sid=sid)
+        return True
+    return False
+
+
+def track_bash(command: str, sid: str | None = None, cwd: str | None = None) -> bool:
+    if not command or not command.strip():
+        return False
+    # If the command itself ran `wiki ... log`, clear pending (covers raw `ssh max '~/bin/wiki log ...'` too).
+    if re.search(r"(?:^|[\s;&|'\"])(?:~/(?:bin|\.local/bin)/|/home/(?:ocino|lunix)/(?:bin|\.local/bin)/)?wiki\b[^\n]*\blog\b", command):
+        cmd_clear()
+        return False
+    if READONLY_RE.match(command) and not MUTATION_RE.search(command):
+        return False
+    if SSH_TARGET_RE.search(command) and MUTATION_RE.search(command):
+        summary = " ".join(command.strip().splitlines()[:1])[:140]
+        cmd_mark("ssh", summary, sid=sid)
+        return True
+    on_server = HOST in ("max", "p620", "dell")
+    in_tracked_cwd = bool(cwd and any((cwd.rstrip("/") + "/").startswith(p) for p in TRACKED_PREFIXES))
+    if (on_server or in_tracked_cwd or HOMELAB_PATH_RE.search(command)) and MUTATION_RE.search(command):
+        summary = " ".join(command.strip().splitlines()[:1])[:140]
+        cmd_mark("cmd", summary, sid=sid)
+        return True
+    return False
+
+
+def build_reason(agent: str, items: list[str]) -> str:
+    bullet_list = "\n".join(f"- {it}" for it in items)
+    wiki_bin = "~/bin/wiki" if HOST == "max" else "wiki"
+    return (
+        "Unlogged homelab/jarvis changes detected in this session:\n"
+        f"{bullet_list}\n\n"
+        "Before finishing, follow the Wiki rule:\n"
+        "1. Commit only your changes in the relevant git repo (if not already committed).\n"
+        f"2. Log an entry on wiki.misaligned.dev:\n"
+        f'   {wiki_bin} --author {agent}@{HOST} log "<what changed>" "<exact human revert steps>" "<why>"\n'
+        "3. Update any affected human wiki pages (cat first, then put) and add a `note` if user-visible.\n"
+        "(If this was read-only or nothing needs logging, run `wiki-guard clear`.)"
+    )
+
+
+def cmd_post_commit(repo_name: str) -> int:
+    if recent_last_log(60):
+        return 0
+    try:
+        sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
+        subj = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True).strip()
+    except Exception:
+        sha, subj = "HEAD", "(commit)"
+    cmd_mark("commit", f"{repo_name} {sha}: {subj}")
+    wiki_bin = "~/bin/wiki" if HOST == "max" else "wiki"
+    print(
+        f"\n[WIKI REQUIRED] Commit {sha} ({repo_name}: {subj}) is not logged on wiki.misaligned.dev yet.\n"
+        f'Run: {wiki_bin} --author <agent>@{HOST} log "<what changed>" "<exact human revert steps>" "<why>"\n'
+    )
+    return 0
+
+
+def read_stdin_json() -> dict:
+    try:
+        raw = sys.stdin.read()
+        return json.loads(raw) if raw.strip() else {}
+    except Exception:
+        return {}
+
+
+def cmd_claude_post() -> int:
+    data = read_stdin_json()
+    sid = data.get("session_id")
+    cwd = data.get("cwd")
+    tool = data.get("tool_name", "")
+    inp = data.get("tool_input") or {}
+    if tool in ("Edit", "Write", "MultiEdit"):
+        track_file(inp.get("file_path", ""), sid=sid)
+    elif tool == "Bash":
+        track_bash(inp.get("command", ""), sid=sid, cwd=cwd)
+    elif "home" in tool.lower() and any(k in tool.lower() for k in ("call_service", "turn_on", "turn_off", "set", "toggle", "update", "create", "delete")):
+        cmd_mark("ha-mcp", tool, sid=sid)
+    return 0
+
+
+def cmd_claude_stop() -> int:
+    data = read_stdin_json()
+    if data.get("stop_hook_active"):
+        return 0
+    sid = data.get("session_id")
+    cwd = data.get("cwd")
+    items = collect_pending(sid=sid, cwd=cwd)
+    if not items:
+        return 0
+    print(json.dumps({"decision": "block", "reason": build_reason("claude", items)}))
+    return 0
+
+
+def cmd_agy_post() -> int:
+    data = read_stdin_json()
+    sid = data.get("conversationId")
+    cwd = data.get("cwd")
+    tc = data.get("toolCall") or {}
+    name = tc.get("name", "")
+    args = tc.get("args") or {}
+    if name in ("edit_file", "write_file"):
+        track_file(args.get("Path", ""), sid=sid)
+    elif name == "run_command":
+        track_bash(args.get("CommandLine", ""), sid=sid, cwd=cwd)
+    print("{}")
+    return 0
+
+
+def cmd_agy_stop() -> int:
+    data = read_stdin_json()
+    if data.get("continuationActive"):
+        print(json.dumps({"decision": "stop"}))
+        return 0
+    if data.get("terminationReason") not in (None, "", "NO_TOOL_CALL"):
+        print(json.dumps({"decision": "stop"}))
+        return 0
+    sid = data.get("conversationId")
+    cwd = data.get("cwd")
+    workspaces = data.get("workspacePaths") or []
+    items = collect_pending(sid=sid, cwd=cwd, workspaces=workspaces)
+    if not items:
+        print(json.dumps({"decision": "stop"}))
+        return 0
+    print(json.dumps({"decision": "continue", "reason": build_reason("antigravity", items)}))
+    return 0
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print("usage: wiki-guard <clear|status|mark|post-commit|track-file|track-bash|claude-post|claude-stop|agy-post|agy-stop>", file=sys.stderr)
+        return 2
+    sub = sys.argv[1]
+    if sub == "clear":
+        return cmd_clear()
+    if sub == "status":
+        sid = sys.argv[2] if len(sys.argv) > 2 else None
+        cwd = sys.argv[3] if len(sys.argv) > 3 else None
+        items = collect_pending(sid=sid, cwd=cwd)
+        if items:
+            print("\n".join(items))
+            return 0
+        return 1
+    if sub == "mark":
+        if len(sys.argv) < 4:
+            return 2
+        sid = sys.argv[4] if len(sys.argv) > 4 else None
+        return cmd_mark(sys.argv[2], sys.argv[3], sid=sid)
+    if sub == "post-commit":
+        repo = sys.argv[2] if len(sys.argv) > 2 else Path.cwd().name
+        return cmd_post_commit(repo)
+    if sub == "track-file":
+        path = sys.argv[2] if len(sys.argv) > 2 else ""
+        sid = sys.argv[3] if len(sys.argv) > 3 else None
+        track_file(path, sid=sid)
+        return 0
+    if sub == "track-bash":
+        cmd = sys.argv[2] if len(sys.argv) > 2 else ""
+        sid = sys.argv[3] if len(sys.argv) > 3 else None
+        cwd = sys.argv[4] if len(sys.argv) > 4 else None
+        track_bash(cmd, sid=sid, cwd=cwd)
+        return 0
+    if sub == "claude-post":
+        return cmd_claude_post()
+    if sub == "claude-stop":
+        return cmd_claude_stop()
+    if sub == "agy-post":
+        return cmd_agy_post()
+    if sub == "agy-stop":
+        return cmd_agy_stop()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

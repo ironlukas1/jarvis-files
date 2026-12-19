@@ -10,20 +10,22 @@ for arg in "$@"; do
   cmd+=" $(printf '%q' "$arg")"
 done
 
-needs_stdin=0
+subcmd=""
 i=1
 while [ "$i" -le $# ]; do
   arg="${!i}"
   case "$arg" in
     -a|--author) i=$((i + 2)); continue ;;
     --author=*)  i=$((i + 1)); continue ;;
-    put)         needs_stdin=1; break ;;
-    *)           break ;;
+    *)           subcmd="$arg"; break ;;
   esac
 done
 
-if [ "$needs_stdin" -eq 1 ]; then
+if [ "$subcmd" = "put" ]; then
   exec ssh "$REMOTE" "$cmd"
+elif [ "$subcmd" = "log" ]; then
+  ssh -n "$REMOTE" "$cmd"
+  command -v wiki-guard >/dev/null 2>&1 && wiki-guard clear || true
 else
   exec ssh -n "$REMOTE" "$cmd"
 fi

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# post-commit hook for jarvis (~/server): reminds and marks commit pending until `wiki log` runs.
+command -v wiki-guard >/dev/null 2>&1 && wiki-guard post-commit jarvis || true
