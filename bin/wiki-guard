@@ -156,6 +156,9 @@ def track_bash(command: str, sid: str | None = None, cwd: str | None = None) -> 
         cmd_mark("ssh", summary, sid=sid)
         return True
     on_server = HOST in ("max", "p620", "dell")
+    lead_cd = re.match(r"\s*cd\s+(['\"]?)([^'\"\s;&|]+)\1\s*(?:&&|;|\n|$)", command)
+    if lead_cd:
+        cwd = os.path.normpath(os.path.join(cwd or os.getcwd(), os.path.expanduser(lead_cd.group(2))))
     in_tracked_cwd = bool(cwd and any((cwd.rstrip("/") + "/").startswith(p) for p in TRACKED_PREFIXES))
     if (on_server or in_tracked_cwd or HOMELAB_PATH_RE.search(command)) and MUTATION_RE.search(command):
         summary = " ".join(command.strip().splitlines()[:1])[:140]

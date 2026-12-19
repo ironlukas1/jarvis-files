@@ -15,3 +15,13 @@ for c, want in cases_log.items():
 for c, want in cases_mut.items():
     got = bool(M.search(c)); bad += got != want; print("OK " if got == want else "BAD", "mut", c)
 print("failures:", bad)
+
+import tempfile, os
+os.environ["XDG_CACHE_HOME"] = tempfile.mkdtemp()
+ns2 = {}; exec(open(__import__("pathlib").Path(__file__).with_name("wiki-guard")).read().split("def main()")[0], ns2)
+tb = lambda c: ns2["track_bash"](c, sid="t", cwd="/home/lunix/server")
+cwd_cases = {"cd ~/Projects/nemec && cp a b": 0, "cd /home/lunix/ObsidianVault && sed -i s/a/b/ x.md": 0,
+  "cp a b": 1, "cd bin && cp a b": 1, "cd ~/Projects/x && cp a ~/server/b": 1, "cd ~/Projects/x; cp a b": 0}
+for c, want in (cwd_cases.items() if ns2["HOST"] not in ("max", "p620", "dell") else []):
+    got = bool(tb(c)); bad += got != want; print("OK " if got == want else "BAD", "cwd", c)
+print("failures:", bad)
