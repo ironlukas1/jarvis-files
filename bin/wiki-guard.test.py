@@ -28,7 +28,9 @@ cwd_cases = {"cd ~/Projects/nemec && cp a b": 0, "cd /home/lunix/ObsidianVault &
   "bash -c 'cp a b'": 1, "cd ~/Projects/x && bash -c 'cd ~/server && mv a b'": 1, "sh -c 'cd bin && chmod +x a'": 1,
   "cd ~/Projects/x && cd - && cp a b": 1, "cd bin && cd ~/Projects/x && cd - && cd - && cp a b": 0,
   "pushd ~/Projects/x && popd && rm -f a": 1, "pushd bin && pushd ~/Projects/x && rm -f a && popd": 0,
-  "pushd ~/Projects/x && pushd /tmp && popd && cp a b": 0, "cd && cp a b": 0}
+  "pushd ~/Projects/x && pushd /tmp && popd && cp a b": 0, "cd && cp a b": 0,
+  "bash -c 'cd ~/Projects/x' && cp a b": 1, "cd ~/Projects/x && bash -c 'cd /home/ocino/.config/llama-swap' && cp a b": 0, "cd /home/ocino/.config/llama-swap && bash -c 'cd /tmp' && cp a b": 1,
+  "bash -c 'cd ~/Projects/x && sh -c \"cd ~/server && rm -f a\"'": 1}
 for c, want in (cwd_cases.items() if ns2["HOST"] not in ("max", "p620", "dell") else []):
     got = bool(tb(c)); bad += got != want; print("OK " if got == want else "BAD", "cwd", c)
 print("failures:", bad)

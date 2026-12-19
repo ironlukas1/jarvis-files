@@ -142,6 +142,36 @@ def track_file(file_path: str, sid: str | None = None) -> bool:
     return False
 
 
+def mutates_in_tracked(text: str, cur: str) -> bool:
+    """Walk the command step by step, following cd/pushd/popd; bash -c '...' runs as a subshell."""
+    # shortcut: splits on ; && || | newline without honouring other quotes; good enough to follow cd.
+    inner: list[str] = []
+    def hide(m: re.Match) -> str:
+        inner.append(m.group(2))
+        return f"\x00{len(inner) - 1}\x00"
+    text = re.sub(r"\b(?:bash|sh|zsh)\s+-l?c\s+(['\"])(.*?)\1", hide, text, flags=re.S)
+    prev, stack, hit = cur, [], False
+    for seg in re.split(r"&&|\|\||[;\n|]", text):
+        for i in re.findall(r"\x00(\d+)\x00", seg):
+            hit |= mutates_in_tracked(inner[int(i)], cur)
+        seg = re.sub(r"\x00\d+\x00", " ", seg)
+        step = re.match(r"\s*(cd|pushd|popd)(?:\s+(['\"]?)([^'\"\s]+)\2)?\s*$", seg)
+        if step:
+            verb, arg = step.group(1), step.group(3)
+            if verb == "popd":
+                new = stack.pop() if stack else cur
+            elif arg == "-":
+                new = prev
+            else:
+                new = os.path.normpath(os.path.join(cur, os.path.expanduser(arg or "~")))
+                if verb == "pushd":
+                    stack.append(cur)
+            prev, cur = cur, new
+        elif MUTATION_RE.search(seg) and any((cur.rstrip("/") + "/").startswith(p) for p in TRACKED_PREFIXES):
+            hit = True
+    return hit
+
+
 def track_bash(command: str, sid: str | None = None, cwd: str | None = None) -> bool:
     if not command or not command.strip():
         return False
@@ -156,26 +186,7 @@ def track_bash(command: str, sid: str | None = None, cwd: str | None = None) -> 
         cmd_mark("ssh", summary, sid=sid)
         return True
     on_server = HOST in ("max", "p620", "dell")
-    # shortcut: splits on ; && || | newline without honouring quotes; good enough to follow cd/pushd.
-    cur, mutating_in_tracked = cwd or os.getcwd(), False
-    prev, stack = cur, []
-    unwrapped = re.sub(r"\b(?:bash|sh|zsh)\s+-l?c\s+(['\"])(.*?)\1", r"\2", command, flags=re.S)
-    for seg in re.split(r"&&|\|\||[;\n|]", unwrapped):
-        step = re.match(r"\s*(cd|pushd|popd)(?:\s+(['\"]?)([^'\"\s]+)\2)?\s*$", seg)
-        if step:
-            verb, arg = step.group(1), step.group(3)
-            if verb == "popd":
-                new = stack.pop() if stack else cur
-            elif arg == "-":
-                new = prev
-            else:
-                new = os.path.normpath(os.path.join(cur, os.path.expanduser(arg or "~")))
-                if verb == "pushd":
-                    stack.append(cur)
-            prev, cur = cur, new
-        elif MUTATION_RE.search(seg) and any((cur.rstrip("/") + "/").startswith(p) for p in TRACKED_PREFIXES):
-            mutating_in_tracked = True
-    if mutating_in_tracked or ((on_server or HOMELAB_PATH_RE.search(command)) and MUTATION_RE.search(command)):
+    if mutates_in_tracked(command, cwd or os.getcwd()) or ((on_server or HOMELAB_PATH_RE.search(command)) and MUTATION_RE.search(command)):
         summary = " ".join(command.strip().splitlines()[:1])[:140]
         cmd_mark("cmd", summary, sid=sid)
         return True
