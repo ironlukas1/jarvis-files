@@ -16,27 +16,25 @@ for c, want in cases_mut.items():
     got = bool(M.search(c)); bad += got != want; print("OK " if got == want else "BAD", "mut", c)
 print("failures:", bad)
 
-import tempfile, os
+import tempfile, os, subprocess
 os.environ["XDG_CACHE_HOME"] = tempfile.mkdtemp()
 ns2 = {}; exec(open(__import__("pathlib").Path(__file__).with_name("wiki-guard")).read().split("def main()")[0], ns2)
-tb = lambda c: ns2["track_bash"](c, sid="t", cwd="/home/lunix/server")
-cwd_cases = {"cd ~/Projects/nemec && cp a b": 0, "cd /home/lunix/ObsidianVault && sed -i s/a/b/ x.md": 0,
-  "cp a b": 1, "cd bin && cp a b": 1, "cd ~/Projects/x && cp a ~/server/b": 1, "cd ~/Projects/x; cp a b": 0,
-  "ls; cd ~/Projects/x && cp a b": 0, "cd ~/Projects/x && ls && cd ~/server && cp a b": 1,
-  "pushd ~/Projects/x && rm -f a": 0, "ls && cd /home/lunix/server/bin && mv a b": 1, "cd /tmp && echo hi | tee x": 0,
-  "bash -c 'cd ~/Projects/x && cp a b'": 0, "bash -c \"cd ~/Projects/x; rm -f a\"": 0,
-  "bash -c 'cp a b'": 1, "cd ~/Projects/x && bash -c 'cd ~/server && mv a b'": 1, "sh -c 'cd bin && chmod +x a'": 1,
-  "cd ~/Projects/x && cd - && cp a b": 1, "cd bin && cd ~/Projects/x && cd - && cd - && cp a b": 0,
-  "pushd ~/Projects/x && popd && rm -f a": 1, "pushd bin && pushd ~/Projects/x && rm -f a && popd": 0,
-  "pushd ~/Projects/x && pushd /tmp && popd && cp a b": 0, "cd && cp a b": 0,
-  "bash -c 'cd ~/Projects/x' && cp a b": 1, "cd ~/Projects/x && bash -c 'cd /home/ocino/.config/llama-swap' && cp a b": 0,
-  "cd ~/Projects/x && bash -c 'cd ~/server' && cp a b": 0, "(cd ~/Projects/x && cp a b)": 0, "(cd ~/Projects/x) && cp a b": 1,
-  "cd ~/Projects/x && (cd ~/server && rm -f a)": 1, "cd ~/Projects/x && echo $(cd ~/server && pwd) && cp a b": 0,
-  "cd ~/Projects/x && x=$(cd ~/server; rm -f a)": 1, "cd ~/Projects/x && ls ~/server && cp a b": 0, "cd ~/Projects/x && echo hi | tee ~/server/y": 1,
-  "cp ~/server/a /tmp/b": 0, "cp /tmp/a ~/server/b": 1, "cp a /tmp/b": 0, "cp /tmp/a b": 1, "cd ~/Projects/x && cp ~/server/a b": 0,
-  "mv ~/server/a /tmp/b": 1, "ln -s ~/server/bin/wiki ~/.local/bin/wiki": 0, "cd ~/Projects/x && cp -t ~/server a b": 1,
-  "cd ~/Projects/x && cp ~/server/a b > ~/server/log": 1, "cp -r ~/server/docs /tmp/d 2>&1": 0, "cd /home/ocino/.config/llama-swap && bash -c 'cd /tmp' && cp a b": 1,
-  "bash -c 'cd ~/Projects/x && sh -c \"cd ~/server && rm -f a\"'": 1}
-for c, want in (cwd_cases.items() if ns2["HOST"] not in ("max", "p620", "dell") else []):
-    got = bool(tb(c)); bad += got != want; print("OK " if got == want else "BAD", "cwd", c)
+repo = tempfile.mkdtemp()
+run = lambda *a: subprocess.run(a, cwd=repo, capture_output=True, check=True)
+run("git", "init", "-q"); open(f"{repo}/a", "w").write("1"); run("git", "add", "a")
+run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+open(f"{repo}/wip", "w").write("user work from before the session")
+ns2["REPOS"][:] = [repo]
+ns2["snapshot"]("s1")
+def check(name, want):
+    global bad
+    got = bool(ns2["changed_repos"]("s1")); bad += got != want; print("OK " if got == want else "BAD", "snap", name)
+check("nothing changed (old WIP ignored)", False)
+open(f"{repo}/a", "w").write("2"); check("tracked file edited", True)
+ns2["cmd_clear"]("s1"); check("after wiki log: new baseline", False)
+open(f"{repo}/new", "w").write("x"); check("new untracked file", True)
+ns2["cmd_clear"]("s1"); run("git", "add", "-A"); run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c")
+check("commit made", True)
+ns2["cmd_clear"]("s1"); os.remove(f"{repo}/wip"); check("file deleted", True)
+print("pending shows repo:", any(i.startswith("repo:") for i in ns2["collect_pending"]("s1")))
 print("failures:", bad)

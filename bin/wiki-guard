@@ -2,6 +2,7 @@
 """wiki-guard: tracks unlogged homelab/jarvis changes and enforces wiki.misaligned.dev logging
 across git hooks, Claude Code, Antigravity, Pi, and OpenCode.
 """
+import hashlib
 import json
 import os
 import re
@@ -15,6 +16,7 @@ STATE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "wi
 SHARED_PENDING = STATE_DIR / "pending"
 MAX_AGE_SECS = 24 * 3600  # ignore stale pending items older than a day
 HOST = socket.gethostname()
+REPOS = [r for r in ("/home/lunix/server", "/home/admin/homelab") if os.path.isdir(r + "/.git")]
 
 TRACKED_PREFIXES = (
     "/home/lunix/server/",
@@ -52,7 +54,6 @@ WIKI_LOG_RE = re.compile(
     r"(?:^|[\s;&|'\"/])wiki(?:\s+(?:-a|--author)\s+\S+|\s+--author=\S+)*\s+log\s"
 )
 SSH_TARGET_RE = re.compile(r"\bssh\b[^\n]*\b(?:max|p620|dell|192\.168\.100\.(?:15|59|68)|109\.230\.37\.235)\b")
-HOMELAB_PATH_RE = re.compile(r"(?:/home/admin/homelab|/home/lunix/server|~/server|/mnt/models|/etc/fstab)")
 
 
 def ensure_dir() -> None:
@@ -74,6 +75,7 @@ def cmd_clear(sid: str | None = None) -> int:
     SHARED_PENDING.unlink(missing_ok=True)
     if sid:
         pending_path(sid).unlink(missing_ok=True)
+        snapshot(sid, force=True)
     return 0
 
 
@@ -111,6 +113,7 @@ def read_fresh_pending(path: Path) -> list[str]:
 def collect_pending(sid: str | None = None, cwd: str | None = None, workspaces: list[str] | None = None) -> list[str]:
     items: list[str] = []
     if sid:
+        items.extend(f"repo: {r} changed since this session started (files or commits)" for r in changed_repos(sid))
         items.extend(read_fresh_pending(pending_path(sid)))
     # Include shared pending (e.g. from git post-commit) only if this session is in a homelab/jarvis/home context.
     relevant_dirs = [d for d in ([cwd] if cwd else []) + (workspaces or []) if d]
@@ -132,66 +135,55 @@ def collect_pending(sid: str | None = None, cwd: str | None = None, workspaces: 
     return uniq[-6:]
 
 
+def fingerprint(repo: str) -> str:
+    """Hash of HEAD + every uncommitted change (tracked diff, untracked file names/sizes/mtimes)."""
+    def git(*args: str) -> bytes:
+        return subprocess.run(["git", "-C", repo, *args], capture_output=True, timeout=10).stdout
+    h = hashlib.sha1(git("rev-parse", "HEAD") + git("diff", "HEAD", "--binary"))
+    for f in sorted(git("ls-files", "-o", "--exclude-standard", "-z").split(b"\0")):
+        try:
+            st = os.stat(os.path.join(repo, f.decode(errors="replace"))) if f else None
+        except OSError:
+            st = None
+        if st:
+            h.update(f + f"\t{st.st_size}\t{st.st_mtime_ns}\n".encode())
+    return h.hexdigest()
+
+
+def snap_path(sid: str | None) -> Path:
+    return STATE_DIR / f"snap-{safe_sid(sid) or 'shared'}.json"
+
+
+def snapshot(sid: str | None, force: bool = False) -> None:
+    """Remember what the repos looked like when this session started (or last logged)."""
+    p = snap_path(sid)
+    if not REPOS or (p.exists() and not force):
+        return
+    ensure_dir()
+    for old in STATE_DIR.glob("snap-*.json"):
+        if time.time() - old.stat().st_mtime > 7 * 86400:
+            old.unlink(missing_ok=True)
+    p.write_text(json.dumps({r: fingerprint(r) for r in REPOS}))
+
+
+def changed_repos(sid: str | None) -> list[str]:
+    try:
+        old = json.loads(snap_path(sid).read_text())
+    except Exception:
+        return []
+    return [r for r in REPOS if r in old and fingerprint(r) != old[r]]
+
+
 def track_file(file_path: str, sid: str | None = None) -> bool:
     if not file_path:
         return False
     expanded = os.path.realpath(os.path.expanduser(file_path)) if os.path.exists(os.path.expanduser(file_path)) else os.path.expanduser(file_path)
+    if any(expanded.startswith(r + "/") for r in REPOS):
+        return False  # the repo snapshot sees it
     if any(expanded.startswith(pref) for pref in TRACKED_PREFIXES):
         cmd_mark("edit", expanded, sid=sid)
         return True
     return False
-
-
-def in_tracked(path: str) -> bool:
-    return any((path.rstrip("/") + "/").startswith(p) for p in TRACKED_PREFIXES)
-
-
-def step_writes_tracked(seg: str, cur: str) -> bool:
-    """cp/ln only write their target; any other writing step counts if it names a homelab path or runs in one."""
-    m = re.match(r"\s*(?:sudo\s+)?(?:cp|ln)\s+(.*)$", seg)
-    if not m:
-        return bool(HOMELAB_PATH_RE.search(seg)) or in_tracked(cur)
-    toks = [t.strip("'\"") for t in re.sub(r"\d*>>?&?\s*\S+", " ", m.group(1)).split()]
-    # shortcut: knows -t DIR and "last plain arg is the target"; --target-directory= is not parsed.
-    target = toks[toks.index("-t") + 1] if "-t" in toks[:-1] else ([t for t in toks if not t.startswith("-")] or [""])[-1]
-    targets = [target] + re.findall(r"(?<![0-9&])>>?\s*([^&\s]\S*)", seg)
-    return any(t and (HOMELAB_PATH_RE.search(t) or in_tracked(os.path.normpath(os.path.join(cur, os.path.expanduser(t)))))
-               for t in targets)
-
-
-def mutates_in_tracked(text: str, cur: str, inner: list[str] | None = None) -> bool:
-    """Walk the command step by step, following cd/pushd/popd. bash -c '...', ( ... ) and $( ... )
-    run as subshells. A step counts if it writes while in a tracked folder or names a homelab path."""
-    # shortcut: splits on ; && || | newline without honouring other quotes; good enough to follow cd.
-    inner = [] if inner is None else inner
-    def hide(m: re.Match) -> str:
-        inner.append(m.group(m.lastindex))
-        return f"\x00{len(inner) - 1}\x00"
-    text = re.sub(r"\b(?:bash|sh|zsh)\s+-l?c\s+(['\"])(.*?)\1", hide, text, flags=re.S)
-    while True:
-        text, n = re.subn(r"\$?\(([^()]*)\)", hide, text)
-        if not n:
-            break
-    prev, stack, hit = cur, [], False
-    for seg in re.split(r"&&|\|\||[;\n|]", text):
-        for i in re.findall(r"\x00(\d+)\x00", seg):
-            hit |= mutates_in_tracked(inner[int(i)], cur, inner)
-        seg = re.sub(r"\x00\d+\x00", " ", seg)
-        step = re.match(r"\s*(cd|pushd|popd)(?:\s+(['\"]?)([^'\"\s]+)\2)?\s*$", seg)
-        if step:
-            verb, arg = step.group(1), step.group(3)
-            if verb == "popd":
-                new = stack.pop() if stack else cur
-            elif arg == "-":
-                new = prev
-            else:
-                new = os.path.normpath(os.path.join(cur, os.path.expanduser(arg or "~")))
-                if verb == "pushd":
-                    stack.append(cur)
-            prev, cur = cur, new
-        elif MUTATION_RE.search(seg) and step_writes_tracked(seg, cur):
-            hit = True
-    return hit
 
 
 def track_bash(command: str, sid: str | None = None, cwd: str | None = None) -> bool:
@@ -207,8 +199,8 @@ def track_bash(command: str, sid: str | None = None, cwd: str | None = None) -> 
         summary = " ".join(command.strip().splitlines()[:1])[:140]
         cmd_mark("ssh", summary, sid=sid)
         return True
-    on_server = HOST in ("max", "p620", "dell")
-    if mutates_in_tracked(command, cwd or os.getcwd()) or (on_server and MUTATION_RE.search(command)):
+    # Files in the repos are covered by the snapshot; on the servers, service/system changes still count.
+    if HOST in ("max", "p620", "dell") and MUTATION_RE.search(command):
         summary = " ".join(command.strip().splitlines()[:1])[:140]
         cmd_mark("cmd", summary, sid=sid)
         return True
@@ -253,6 +245,11 @@ def read_stdin_json() -> dict:
         return {}
 
 
+def cmd_claude_pre() -> int:
+    snapshot(read_stdin_json().get("session_id"))
+    return 0
+
+
 def cmd_claude_post() -> int:
     data = read_stdin_json()
     sid = data.get("session_id")
@@ -283,6 +280,7 @@ def cmd_agy_post() -> int:
     data = read_stdin_json()
     sid = data.get("conversationId")
     cwd = data.get("cwd")
+    snapshot(sid)  # shortcut: Antigravity has no known pre-tool hook, so a change by its first tool is missed
     tc = data.get("toolCall") or {}
     name = tc.get("name", "")
     args = tc.get("args") or {}
@@ -315,7 +313,7 @@ def cmd_agy_stop() -> int:
 
 def main() -> int:
     if len(sys.argv) < 2:
-        print("usage: wiki-guard <clear|status|mark|post-commit|track-file|track-bash|claude-post|claude-stop|agy-post|agy-stop>", file=sys.stderr)
+        print("usage: wiki-guard <clear|status|snap|sync|mark|post-commit|track-file|track-bash|claude-post|claude-stop|agy-post|agy-stop>", file=sys.stderr)
         return 2
     sub = sys.argv[1]
     if sub == "clear":
@@ -333,6 +331,19 @@ def main() -> int:
             return 2
         sid = sys.argv[4] if len(sys.argv) > 4 else None
         return cmd_mark(sys.argv[2], sys.argv[3], sid=sid)
+    if sub == "snap":
+        snapshot(sys.argv[2] if len(sys.argv) > 2 else None)
+        return 0
+    if sub == "claude-pre":
+        return cmd_claude_pre()
+    if sub == "sync":  # laptop -> max (homelab repo copy) and p620 (guard + pi extension)
+        me, ext = os.path.realpath(__file__), str(Path.home() / ".pi/agent/extensions/wiki-guard.ts")
+        for args in (["scp", "-q", me, "max:/home/admin/homelab/scripts/wiki-guard"],
+                     ["scp", "-q", "-J", "max", me, "p620:.local/bin/wiki-guard"],
+                     ["scp", "-q", "-J", "max", ext, "p620:.pi/agent/extensions/wiki-guard.ts"]):
+            print(("ok   " if subprocess.run(args).returncode == 0 else "FAIL ") + args[-1])
+        print("Now commit scripts/wiki-guard on max.")
+        return 0
     if sub == "post-commit":
         repo = sys.argv[2] if len(sys.argv) > 2 else Path.cwd().name
         return cmd_post_commit(repo)
