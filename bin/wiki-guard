@@ -252,23 +252,35 @@ def shell_lex(text: str) -> list[str]:
 
 
 SHELL_OPS = {";", "&&", "||", "|", "&"}
+# command wrappers to look through, with their one-letter options that take a value
+WRAPPERS = {"sudo": "ugCDhprtU", "env": "uCS", "timeout": "ks", "nice": "n", "stdbuf": "ioe",
+            "nohup": "", "command": "", "exec": "", "time": "", "rtk": ""}
 
 
 def expand_ssh(toks: list[str]) -> list[str]:
-    """Replace `[rtk] ssh [opts] host <remote words>` and `bash|sh|zsh -c '<script>'` with the tokens
-    of the command they run, recursively. ssh joins its remaining words with spaces, so '...', "..."
+    """Replace `ssh [opts] host <remote words>` and `bash|sh|zsh -c '<script>'` with the tokens of the
+    command they run, recursively, looking through sudo/env/timeout/nice/rtk/... and VAR=value. ssh joins its remaining words with spaces, so '...', "..."
     and unquoted all come out the same."""
     out, k = [], 0
     while k < len(toks):
-        at_cmd = not out or out[-1] in SHELL_OPS or out[-1] == "rtk"
+        at_cmd = not out or out[-1] in SHELL_OPS
+        name = os.path.basename(toks[k])
+        if at_cmd and re.match(r"^[A-Za-z_]\w*=", toks[k]):
+            k += 1  # VAR=value before a command
+            continue
+        if at_cmd and name in WRAPPERS:
+            k += 1
+            while k < len(toks) and toks[k].startswith("-") and toks[k] not in SHELL_OPS:
+                k += 2 if len(toks[k]) == 2 and toks[k][1] in WRAPPERS[name] else 1
+            if name == "timeout" and k < len(toks):
+                k += 1  # the duration
+            continue
         if at_cmd and os.path.basename(toks[k]) in ("bash", "sh", "zsh") and k + 2 < len(toks) \
                 and re.fullmatch(r"-l?c", toks[k + 1]):
             out += expand_ssh(shell_lex(toks[k + 2]))
             k += 3
             continue
-        if os.path.basename(toks[k]) == "ssh" and (not out or out[-1] in SHELL_OPS or out[-1] == "rtk"):
-            if out and out[-1] == "rtk":
-                out.pop()
+        if at_cmd and name == "ssh":
             k += 1
             while k < len(toks) and toks[k].startswith("-"):
                 k += 2 if len(toks[k]) == 2 and toks[k][1] in "bcDEeFIiJLlmOoPpQRSWw" else 1
