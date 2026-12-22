@@ -13,6 +13,9 @@
 #       * Non-MTP models also enable DRY anti-loop sampling (--dry-multiplier 0.6) at zero speed cost.
 #     CLI defaults apply whenever a client omits them, while letting clients override temp (e.g. online-firma).
 
+hooks:
+  on_startup:
+    preload: ["qwen4-35b"]
 healthCheckTimeout: 3000
 globalTTL: 1800
 logLevel: info
@@ -55,18 +58,18 @@ models:
       in: [text, image]
       out: [text]
       tools: true
-      context: 408832
+      context: 351232
 
   "nemochonk-95b":
     name: "Mistral 5 NemoChonk Nano 95B-A7B Heretic MXFP4_MOE (MTP-2 + vision)"
-    description: "synthetic0x Heretic lossless MXFP4_MOE (built-in MTP-2 + CPU-offloaded Pixtral vision): Q8_0 trunk + 15.1 GiB GPU MoE cache, experts pinned in RAM (--moe-cache-cpu-share 0.70 -lm none), 131k ctx, custom Zen2+sm_86 LTO llama.cpp + PR #35025."
+    description: "synthetic0x Heretic lossless MXFP4_MOE (built-in MTP-2 + CPU-offloaded Pixtral vision): Q8_0 trunk + 13.6 GiB GPU MoE cache, experts pinned in RAM (--moe-cache-cpu-share 0.70 -lm none), 131k ctx, custom Zen2+sm_86 LTO llama.cpp + PR #35025."
     cmd: >-
       ${llama7} -m /mnt/models/llms/nemochonk-95b-heretic/NemoChonk-Nano-95B-A7B-Heretic-MXFP4_MOE-00001-of-00002.gguf
       --mmproj /mnt/models/llms/nemochonk-95b-heretic/mmproj-NemoChonk-Nano-95B-A7B-Heretic-BF16.gguf
       --no-mmproj-offload
-      -ngl 99 --jinja -fa on -b 4096 -ub 1024 --no-warmup --parallel 1
+      -ngl 99 --jinja -fa on -b 4096 -ub 2048 --no-warmup --parallel 1
       -c 131072 -ctk q8_0 -ctv q8_0
-      -cmoe --moe-cache-mib 15100 --moe-cache-cpu-share 0.70 -lm none -t 32
+      -cmoe --moe-cache-mib 13900 --moe-cache-cpu-share 0.70 -lm none -t 32
       --spec-type draft-mtp --spec-draft-n-max 2
       --temp 1.0 --top-p 1.0 --min-p 0.005
       --host 127.0.0.1 --port 8341
