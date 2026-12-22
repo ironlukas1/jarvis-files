@@ -1,6 +1,6 @@
-# Jarvis local AI pipeline — llama-swap runtime on p620 (RTX 3090 24 GB + Threadripper PRO 3975WX 32C).
+# Jarvis local AI pipeline ΓÇö llama-swap runtime on p620 (RTX 3090 24 GB + Threadripper PRO 3975WX 32C).
 # One main model (qwen4-35b, never unloads) + ComfyUI since 2026-12-13; other GGUFs stay on disk (see git history for their entries).
-# No aliases — every client uses the exact model id below.
+# No aliases ΓÇö every client uses the exact model id below.
 #
 # Runtime tuning (empirically verified 2026-12-02 on llama.cpp-b12557 + driver 595.99):
 #   - CUDA graphs enabled on all models (+10% to +30% gen tok/s, zero XID/NVRM errors on b12557)
@@ -21,9 +21,6 @@ store:
   path: /home/ocino/.local/state/llama-swap/activity.sqlite
 
 macros:
-  llama: /home/ocino/llama.cpp-b12557/build-3090/bin/llama-server
-  llama4: /home/ocino/llama.cpp-b12977/build-3090/bin/llama-server   # Qwen4 support (PR #33626)
-  llama5: /home/ocino/llama.cpp-nemochonk-opt/build-3090/bin/llama-server # NemoChonk + PR #35025 GDP replay + Zen2 4-row MXFP4 + LTO + sm_86
   llama7: /home/ocino/llama.cpp-p620-opt/build-3090/bin/llama-server     # unified 2026-12-20: master f81a5a7 + PR #35154 + #35191 + #34286 + Zen2 4-row MXFP4, sm_86, LTO
   state: /home/ocino/.local/state/llama-swap
   # Full GPU offload, Flash Attention, large prefill batch, skip startup warmup.
@@ -47,7 +44,7 @@ models:
       ${llama7} -m /mnt/models/llms/qwen4-35b/Swift-GSQ-RCO-IQ3_S-abl/Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-abliterated-00001-of-00002.gguf
       --ple /mnt/models/llms/qwen4-35b/engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file -ot per_layer_token_embd=CPU
       --lora /mnt/models/llms/qwen4-35b/lora/qwen4-35b-a3b-multilingual-fix.gguf
-      ${common} -ctk q8_0 -ctv q8_0
+      ${common} --fit-target 1536 -ctk q8_0 -ctv q8_0
       --spec-type draft-mtp --spec-draft-n-max 2
       --mmproj /mnt/models/llms/qwen4-35b/mmproj-F16.gguf
       --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
