@@ -426,6 +426,7 @@ build here). Don't hand-edit the deployed code or `space/docker-compose.yml` (de
 - This file is `~/Projects/jarvis/AGENTS.md`; `~/AGENTS.md` is a symlink to it. The same section is appended on max in `/home/admin/homelab/AGENTS.md`.
 
 ## lifeos (added 2026-11-18)
+- 2026-12-23: Traefik basic auth replaced by per-user sign-in in the app (LIFEOS_USERS in the env file). Data ./data/data.db and ./data/users/<name>/. Shared cap LIFEOS_MONTHLY_CAP_USD=15.
 - prototype.misaligned.dev → container `lifeos` (node:24-alpine, read-only, uid 1000) in ~/homelab/lifeos. Traefik basic auth (user lifeos, password in Vaultwarden), ratelimit, noindex.
 - Code in ./app (copied from laptop ~/Projects/lifeos/prototype), data ./data/data.json, OpenRouter key in ./.env. Redeploy: scp server.mjs lib.mjs index.html artifacts.mjs to ./app, then docker restart lifeos.
 
